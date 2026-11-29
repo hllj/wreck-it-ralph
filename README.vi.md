@@ -2,7 +2,7 @@
 
 [English](README.md) · **Tiếng Việt**
 
-> **Trạng thái: 0.0.8, bản pre-release.** Harness đã được kiểm bằng bộ test của chính nó (`bash tests/run-tests.sh`) và một lần chạy end-to-end nhỏ (một API Python, hai session, ba feature). Có thể còn lỗi vặt; hãy đọc mục [Giới hạn đã biết](#giới-hạn-đã-biết) trước khi dựa vào nó. Số phiên bản nội bộ trước đây (3.x) đã được đặt lại về 0.0.1; xem `CHANGELOG.md`.
+> **Trạng thái: 0.0.9, bản pre-release.** Harness đã được kiểm bằng bộ test của chính nó (`bash tests/run-tests.sh`) và một lần chạy end-to-end nhỏ (một API Python, hai session, ba feature). Có thể còn lỗi vặt; hãy đọc mục [Giới hạn đã biết](#giới-hạn-đã-biết) trước khi dựa vào nó. Số phiên bản nội bộ trước đây (3.x) đã được đặt lại về 0.0.1; xem `CHANGELOG.md`.
 >
 > Đây là bản dịch tiếng Việt của `README.md`. Nếu hai bản khác nhau, bản tiếng Anh là bản chuẩn.
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.9 (pre-release)
+
+- Coder, tester, initializer and curator agents: the Claude desktop app's task-list tools (`mcp__ccd_turn__update_plan`, `mcp__ccd_turn__wrap_up`) are listed in `disallowedTools`. Subagents inherited them, some runs called `update_plan`, and the app rejected the call with a `PreToolUse` hook error. The planner already limits its tools. Not yet confirmed in a real agent run.
+
 ## 0.0.8 (pre-release)
 
 - **The tester is read-only on the product, enforced by the gate.** The gate fingerprints the product tree (everything outside `.harness/`) when the tester starts and at the end of the session. If tracked source changed or a new file was committed, the edits are reverted and committed, every feature passed in that session is reset to failing, and `TESTER_EDITED` is reported. New untracked files (probe leftovers) are removed with a warning. Config: `tester.read_only`, `tester.allow_paths` (trust-relevant). The tester prompt says it may only write under `.harness/` and a temp directory.
