@@ -53,6 +53,12 @@ if [[ -f "$HARNESS_DIR/feature_list.json" ]]; then
 else
   warn "no feature list yet: run /wreck-it-ralph:init \"<goal>\""
 fi
+cmode="$(jq -r '.contract.mode // "off"' "$CFG" 2>/dev/null)"
+case "$cmode" in
+  off) ;;
+  auto|all) warn "contract.mode is '$cmode', but no pipeline step writes or reviews contracts yet: features that need one cannot be claimed. Set it to \"off\"" ;;
+  *) warn "contract.mode must be off, auto or all, not '$cmode'" ;;
+esac
 if [[ "$(jq -r '.calibration.enabled | if . == null then true else . end' "$CFG" 2>/dev/null)" == true ]]; then
   if cal_out="$("$PLUGIN_ROOT/scripts/harness-calibrate.sh" run --quiet 2>&1)"; then ok "evaluator calibration: $(tail -n1 <<<"$cal_out")"; else bad "evaluator calibration failed: $(tail -n1 <<<"$cal_out") (run .harness/calibrate.sh run)"; fi
 fi

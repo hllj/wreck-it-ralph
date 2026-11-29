@@ -150,6 +150,23 @@ check "approving appends and re-locks"    '.harness/backlog.sh approve all >/dev
 echo '{"amend":[{"id":"F001","add_examples":[{"id":"EX002","name":"dup","input":{},"expect":{"status":1}}]}]}' > $LOGD/p2.json
 check "duplicate example id is refused at propose time"   '! .harness/backlog.sh propose --by user --reason "dup" --file $LOGD/p2.json >/dev/null 2>&1'
 
+echo "example provenance (confirmed_by)"
+new_project 1
+jq -n '{add:[{description:"n",steps:["x"],examples:[{id:"EX001",name:"a",confirmed_by:"user",input:{confirmed_by:"user"},expect:{status:1}}]}],
+        amend:[{id:"F001",add_examples:[{id:"EX001",name:"b",confirmed_by:"user",input:{},expect:{status:2}}]}]}' > $LOGD/cb.json
+cb() { jq -r --arg p "$1" '.proposals[] | select(.id == $p) | [.payload.add[0].examples[0].confirmed_by, .payload.amend[0].add_examples[0].confirmed_by, .payload.add[0].examples[0].input.confirmed_by] | join(",")' .harness/proposals.json; }
+.harness/backlog.sh propose --by planner --reason "p" --file $LOGD/cb.json >/dev/null 2>&1
+check "confirmed_by user is demoted without --confirmed"  '[[ "$(cb P001)" == "planner,planner,user" ]]'
+.harness/backlog.sh propose --by planner --confirmed --reason "p" --file $LOGD/cb.json >/dev/null 2>&1
+check "--confirmed keeps it for the planner"              '[[ "$(cb P002)" == "user,user,user" ]]'
+.harness/backlog.sh propose --by coder --confirmed --reason "p" --file $LOGD/cb.json >/dev/null 2>&1
+check "a coder proposal can never claim confirmation"     '[[ "$(cb P003)" == "planner,planner,user" ]]'
+.harness/backlog.sh propose --by intake:github --confirmed --reason "p" --file $LOGD/cb.json >/dev/null 2>&1
+check "an intake proposal can never claim confirmation"   '[[ "$(cb P004)" == "planner,planner,user" ]]'
+check "approved spec keeps confirmed_by"                  '.harness/backlog.sh approve P002 >/dev/null 2>&1 && out_has "\"confirmed_by\":\"user\"" $FL examples F001 && $FL verify-lock'
+jq '.add[0].examples[0].confirmed_by="agent" | del(.amend)' $LOGD/cb.json > $LOGD/cb2.json
+check "unknown confirmed_by value is refused"             '! .harness/backlog.sh propose --by planner --reason "bad" --file $LOGD/cb2.json >/dev/null 2>&1'
+
 echo "coverage engine + gaps"
 new_project 2
 CV=.harness/coverage.sh
@@ -1134,6 +1151,20 @@ chmod +x $LOGD/fake-q.sh
 new_project 1
 CLAUDE_BIN=$LOGD/fake-q.sh .harness/run.sh --plan "add payments" > $LOGD/q.out 2>&1; QRC=$?
 check "planner QUESTIONS are surfaced, nothing is filed" '[[ $QRC -eq 3 ]] && grep -q "Which payment provider" $LOGD/q.out && ! out_has "P001" .harness/backlog.sh list'
+cat > $LOGD/fake-qd.sh <<'EOP'
+#!/bin/bash
+if [[ "${1:-}" == "--help" ]]; then echo "  --output-format <format>"; exit 0; fi
+cat >/dev/null
+jq -n --arg r $'QUESTIONS:\n1. Which currency?\n\nDRAFT:\n```json\n{"add":[{"description":"draft only","steps":["x"]}]}\n```\n' '{type:"result",result:$r,total_cost_usd:0.1}'
+EOP
+chmod +x $LOGD/fake-qd.sh
+new_project 1
+CLAUDE_BIN=$LOGD/fake-qd.sh .harness/run.sh --plan "add payments" > $LOGD/qd.out 2>&1; QDRC=$?
+check "QUESTIONS with a DRAFT files nothing" '[[ $QDRC -eq 3 ]] && grep -q "Which currency" $LOGD/qd.out && ! out_has "P001" .harness/backlog.sh list'
+check "/add asks inside the turn with AskUserQuestion" 'grep -q "AskUserQuestion" "$ROOT/commands/add.md" && grep -q "in this same turn" "$ROOT/commands/add.md"'
+# listing it in allowed-tools can auto-answer the question without showing it, so it must stay out
+check "/add does not pre-allow AskUserQuestion" '! grep "^allowed-tools:" "$ROOT/commands/add.md" | grep -q AskUserQuestion'
+check "cli adapter strips one trailing newline, and the prompts say so" 'grep -q "sub(\"\\\\n\$\"; \"\")" "$ROOT/scripts/adapters/cli.sh" && grep -q "trailing newline" "$ROOT/agents/planner.md" && grep -q "trailing newline" "$ROOT/agents/initializer.md"'
 check "planner prompt allows QUESTIONS only when it must" 'grep -q "^QUESTIONS:" <(sed -n "/3b/,/^4\./p" "$ROOT/agents/planner.md" | sed "s/.*\`QUESTIONS:\`/QUESTIONS:/") || grep -q "QUESTIONS" "$ROOT/agents/planner.md"'
 
 
@@ -1267,6 +1298,103 @@ check "run exits 2 on a false positive"        '$CAL run --quiet >/dev/null 2>&1
 check "begin --new-run stops with code 13"      'out_has "^CODE=13$" $S begin --new-run'
 set_trusted_cfg '.calibration.enabled = false'
 check "calibration can be disabled"            'out_has "^DECISION=continue$" $S begin --new-run'
+
+echo "GOAL.md: a living document only the user changes"
+goal_project() { new_project 1; printf '## Goal\nship it\n' > .harness/GOAL.md; git add -A; git commit -qm goal; S=.harness/step.sh; B=.harness/backlog.sh; }
+goal_project
+$S begin --new-run >/dev/null 2>&1; printf '## Goal\nwhatever the agent built\n' > .harness/GOAL.md; git add -A; git commit -qm "agent edit"
+$S end > $LOGD/goal1.log 2>&1
+check "an agent edit of GOAL.md is restored"        'grep -q "ship it" .harness/GOAL.md'
+check "the restore is reported"                     'grep -q "^WARN=.*GOAL.md" $LOGD/goal1.log'
+check "the restore is committed"                    'git diff --quiet HEAD -- .harness/GOAL.md && git show HEAD:.harness/GOAL.md | grep -q "ship it"'
+check "the rejected text is kept for the user"      'grep -q "whatever the agent built" .harness/tmp/GOAL.rejected.md'
+new_project 1; S=.harness/step.sh
+$S begin --new-run >/dev/null 2>&1; echo "invented" > .harness/GOAL.md; git add -A; git commit -qm "agent creates goal"
+$S end >/dev/null 2>&1
+check "a GOAL.md created by an agent is removed"    '[[ ! -e .harness/GOAL.md ]] && [[ -z "$(git ls-files .harness/GOAL.md)" ]]'
+goal_project
+$S begin --new-run >/dev/null 2>&1; $S end > $LOGD/goal2.log 2>&1
+check "an untouched GOAL.md is not reported"        '! grep -q "GOAL.md" $LOGD/goal2.log'
+printf '## Goal\nnew direction\n' > .harness/GOAL.md
+check "backlog goal commits the user change"        '$B goal "new direction" >/dev/null 2>&1 && git diff --quiet HEAD -- .harness/GOAL.md'
+$S begin >/dev/null 2>&1
+check "the committed change survives the next session" 'grep -q "new direction" .harness/GOAL.md'
+echo "mid-session" >> .harness/GOAL.md
+check "backlog goal is refused during a session"    '! $B goal "x" >/dev/null 2>&1'
+$S end >/dev/null 2>&1
+rm -f .harness/GOAL.md; git add -A; git commit -qm rm >/dev/null 2>&1
+check "backlog goal needs a GOAL.md"                '! $B goal "x" >/dev/null 2>&1'
+check "/init interviews inside the turn and reviews before finalize" 'grep -q "AskUserQuestion" "$ROOT/commands/init.md" && grep -q -- "--no-interview" "$ROOT/commands/init.md" && ! grep "^allowed-tools:" "$ROOT/commands/init.md" | grep -q AskUserQuestion'
+check "agents read GOAL.md"                         '[[ "$(cd "$ROOT/agents" && grep -l "GOAL.md" coder.md tester.md planner.md initializer.md | wc -l | tr -d " ")" == 4 ]]'
+
+echo "sprint contract (core)"
+new_project 3
+C=.harness/contract.sh; FL=.harness/feature-list.sh
+jq '.features[0] |= (.steps=["add","list"] | .verify=["true"] | .examples=[{id:"EX001",name:"a",input:{},expect:{status:200}}])
+    | .features[1].steps=["a","b","c"] | .features[2].contract=true' .harness/feature_list.json > .harness/x && mv .harness/x .harness/feature_list.json; $FL lock >/dev/null
+cmode() { jq --arg m "$1" '.contract.mode=$m' .harness/config.json > .harness/c && mv .harness/c .harness/config.json; }
+check "template ships contracts off"                'jq -e ".contract == {mode:\"off\",max_rounds:2,min_steps:3,require_review:true}" "$ROOT/templates/config.json" >/dev/null'
+check "off: no feature needs a contract"            '! $C required F002 && ! $C required F003'
+cmode auto
+check "auto: by step count or the feature flag"     '! $C required F001 && $C required F002 && $C required F003'
+cmode all
+check "all: every feature needs one"                '$C required F001'
+cmode sometimes
+check "an unknown mode is an error, not off"        '$C required F001 >/dev/null 2>&1; [[ $? -eq 2 ]]'
+check "claim fails closed on an unknown mode"       '! $FL claim F002 >/dev/null 2>&1'
+cmode all
+GOOD='{"feature":"F001","scope":{"in":["add and list"],"out":[]},"verification":"replay","assumptions":[],"open_questions":[],"criteria":[
+ {"id":"C001","text":"existing case","kind":"example","ref":"EX001","covers":[1]},
+ {"id":"C002","text":"empty list","kind":"proposed_example","covers":[2],"example":{"input":{"q":""},"expect":{"status":204}}},
+ {"id":"C003","text":"verify command","kind":"verify","command_ref":"verify[0]"},
+ {"id":"C004","text":"restart","kind":"probe","observe":"after a restart the list still shows the item"}]}'
+cj() { jq "$1" <<<"$GOOD" > $LOGD/ct.json; }
+lintbad() { cj "$2"; check "lint rejects $1" "! \$C lint F001 --file $LOGD/ct.json >/dev/null 2>&1"; }
+cj .
+check "lint accepts a complete contract"            '$C lint F001 --file $LOGD/ct.json >/dev/null'
+lintbad "an uncovered step"                 'del(.criteria[1].covers)'
+lintbad "a step number out of range"        '.criteria[0].covers=[1,9]'
+lintbad "a dropped locked example"          '.criteria[0]={id:"C001",text:"t",kind:"probe",observe:"o",covers:[1]}'
+lintbad "an unknown example ref"            '.criteria[0].ref="EX999"'
+lintbad "an expect that is empty"           '.criteria[1].example.expect={}'
+lintbad "a bad assertion mode"              '.criteria[1].example.assertions={status:"roughly"}'
+lintbad "a missing verify command"          '.criteria[2].command_ref="verify[3]"'
+lintbad "a probe with nothing to observe"   'del(.criteria[3].observe)'
+lintbad "vague success wording"             '.criteria[3].observe="it works correctly"'
+lintbad "duplicate criterion ids"           '.criteria[1].id="C001"'
+lintbad "an unknown kind"                   '.criteria[3].kind="vibes"'
+lintbad "an empty scope"                    '.scope.in=[]'
+lintbad "the wrong feature id"              '.feature="F002"'
+lintbad "state fields in the content"       '.state="approved"'
+check "claim refused without a contract"            'out_has "contract" $FL claim F001; [[ "$($FL claimed)" == "" ]]'
+cj 'del(.criteria[1].covers)'
+check "propose refuses a contract that fails lint"  '! $C propose F001 --file $LOGD/ct.json >/dev/null 2>&1 && [[ ! -e .harness/contracts/F001.json ]]'
+cj .
+check "propose stores round 1"                      '$C propose F001 --file $LOGD/ct.json >/dev/null && out_has "F001	proposed	1" $C status F001'
+check "claim refused while only proposed"           '! $FL claim F001 >/dev/null 2>&1'
+check "needs_revision requires findings"            '! $C review F001 needs_revision >/dev/null 2>&1'
+echo '[{"criterion":"C002","issue":"no unicode case"}]' > $LOGD/find.json
+check "needs_revision is recorded"                  '$C review F001 needs_revision --file $LOGD/find.json >/dev/null && out_has "needs_revision	1" $C status F001 && jq -e ".verdict == \"needs_revision\" and (.findings|length) == 1" .harness/contracts/F001.review-1.json >/dev/null'
+check "a revision is the next round"                '$C propose F001 --file $LOGD/ct.json >/dev/null && out_has "proposed	2" $C status F001'
+check "approve locks the contract"                  '$C review F001 approved >/dev/null && out_has "approved	2" $C status F001 && $C check F001'
+check "show prints content and state"               'out_has "\"approved\"" $C show F001 && out_has "C004" $C show F001'
+check "an approved contract cannot be re-proposed"  '! $C propose F001 --file $LOGD/ct.json >/dev/null 2>&1'
+check "review needs a proposed contract"            '! $C review F001 approved >/dev/null 2>&1'
+cp .harness/contracts/F001.json $LOGD/keep.json
+jq 'del(.criteria[3])' $LOGD/keep.json > .harness/contracts/F001.json
+check "a changed contract is detected"              'out_has "changed after approval" $C check F001; ! $FL claim F001 >/dev/null 2>&1'
+cp $LOGD/keep.json .harness/contracts/F001.json
+$FL red F001 --skip t >/dev/null
+check "claim allowed with an approved contract"     '$FL claim F001 >/dev/null'
+$FL fail F001 x >/dev/null
+check "a failed attempt keeps the contract"         '$C check F001'
+jq '.features[0].steps += ["restart"]' .harness/feature_list.json > .harness/x && mv .harness/x .harness/feature_list.json; $FL lock >/dev/null
+check "a spec change makes the contract stale"      'out_has "stale" $C check F001; ! $C check F001 >/dev/null 2>&1'
+cj '.criteria[3].covers=[3]'
+check "a stale contract can be proposed again"      '$C propose F001 --file $LOGD/ct.json >/dev/null && out_has "proposed	1" $C status F001'
+check "unknown feature is refused"                  '! $C propose F999 --file $LOGD/ct.json >/dev/null 2>&1'
+cmode off
+check "off: claim ignores contracts"                '$FL claim F002 >/dev/null'
 
 # tester read-only guard (fake tester edits the product)
 guard_project() { new_project 1; git add -A; git commit -qm base >/dev/null 2>&1 || true; }

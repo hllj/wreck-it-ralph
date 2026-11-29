@@ -429,6 +429,34 @@ tester_guard() {
   return 0
 }
 
+# ---------- GOAL.md guard ----------
+# GOAL.md is a living document, but only the user changes it (through the main session, between loop sessions).
+# Reviewers judge work against it, so an agent that could edit it could move the goal to fit its work.
+GOAL_REL="GOAL.md"; GOAL_RESTORED=0
+goal_snapshot() {
+  if [[ -f "$HARNESS_DIR/$GOAL_REL" ]]; then cp "$HARNESS_DIR/$GOAL_REL" "$HARNESS_DIR/.goal.snapshot"; st_set_s goal_snapshot present
+  else rm -f "$HARNESS_DIR/.goal.snapshot"; st_set_s goal_snapshot absent; fi
+}
+goal_guard() {
+  local state goal="$HARNESS_DIR/$GOAL_REL" snap="$HARNESS_DIR/.goal.snapshot"
+  state="$(st_get goal_snapshot)"; GOAL_RESTORED=0
+  case "$state" in
+    present) [[ -f "$snap" ]] || return 0; cmp -s "$snap" "$goal" 2>/dev/null && return 0 ;;
+    absent)  [[ -e "$goal" ]] || return 0 ;;
+    *) return 0 ;; # a session begun by an older version
+  esac
+  if [[ -f "$goal" ]]; then mkdir -p "$HARNESS_DIR/tmp"; cp "$goal" "$HARNESS_DIR/tmp/GOAL.rejected.md"; fi
+  if [[ "$state" == present ]]; then cp "$snap" "$goal"; else rm -f "$goal"; fi
+  GOAL_RESTORED=1
+  echo "harness: WARNING GOAL.md changed during the session (only the user changes it); restored" >&2
+  if [[ "$state" == present ]] || git ls-files --error-unmatch "$goal" >/dev/null 2>&1; then
+    git add -A -- "$goal" >/dev/null 2>&1 || true
+    git diff --cached --quiet -- "$goal" || git commit -qm "harness: restored GOAL.md (only the user changes it)" -- "$goal" >/dev/null 2>&1 \
+      || echo "harness: WARNING could not commit the restored GOAL.md" >&2
+  fi
+  return 0
+}
+
 cmd_begin() {
   local newrun=0 maxs="" owner=0 rollout_opt=""
   while [[ $# -gt 0 ]]; do
@@ -554,6 +582,7 @@ cmd_begin() {
   st_set_s tester_tree ""
   if [[ -f "$HARNESS_DIR/calibration/cases.json" ]]; then cp "$HARNESS_DIR/calibration/cases.json" "$HARNESS_DIR/.calibration_cases.snapshot"; else rm -f "$HARNESS_DIR/.calibration_cases.snapshot"; fi
   st_set_s target "$target"
+  goal_snapshot
   # Snapshot the spec lock and proposals: an approval made during the session is undone at `end`.
   if [[ -f "$LIST_LOCK" ]]; then cp "$LIST_LOCK" "$SNAP_LOCK"; else rm -f "$SNAP_LOCK"; fi
   if [[ -f "$PROPS" ]]; then cp "$PROPS" "$SNAP_PROPS"; else rm -f "$SNAP_PROPS"; fi
@@ -750,6 +779,7 @@ cmd_end() {
     fi
     [[ -n "$GUARD_STRAY" ]] && echo "harness: the tester left new files in the project ($GUARD_STRAY); removed (probe leftovers belong in a temp dir)" >&2
   fi
+  goal_guard
   if has_tester; then # only features claimed when the tester started may become passing
     local id
     for id in $(jq -r -n --argjson before "$(st_get_json pass_ids_before)" --argjson ok "$(st_get_json verified_ids)" \
@@ -838,6 +868,7 @@ cmd_end() {
   [[ -n "$GUARD_FILES" ]] && emit TESTER_EDITED "$GUARD_FILES"
   [[ -n "$GUARD_STRAY" ]] && emit WARN "the tester left new files in the project; removed: $GUARD_STRAY"
   [[ ${CAL_RESTORED:-0} -eq 1 ]] && emit WARN "an agent edited the calibration cases; restored"
+  [[ ${GOAL_RESTORED:-0} -eq 1 ]] && emit WARN "GOAL.md was changed during the session; restored (the rejected text is in $HARNESS_DIR/tmp/GOAL.rejected.md; change it between sessions)"
   if [[ "$(cfg '.calibration.enabled | if . == null then true else . end')" == true ]]; then
     [[ "${CAL_SCAN:-}" =~ ^calibrate:\ ([1-9][0-9]*)\ new ]] && emit WARN "evaluator calibration: ${BASH_REMATCH[1]} feature(s) passed and later failed (possible false positives). Review: .harness/calibrate.sh candidates"
   fi

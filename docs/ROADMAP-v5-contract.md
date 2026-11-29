@@ -1,6 +1,6 @@
 # Roadmap v5: Intent Contract và Sprint Contract
 
-Trạng thái: **thiết kế, chưa implement.** Sprint Contract học từ bài Anthropic Engineering "Harness design for long-running application development" (24/03/2026), nơi generator và evaluator thống nhất tiêu chí "xong" **trước khi** viết code. Intent Contract (phỏng vấn người dùng ở `/init` và `/add`) là phần bổ sung của repo này, không có trong phần tóm tắt bài gốc đã dùng.
+Trạng thái: **I1 đã implement và chạy thử với agent thật; I2 đã implement; C1 đã implement (chưa dùng được trong loop, giữ `off`); các mốc khác là thiết kế, chưa implement.** Sprint Contract học từ bài Anthropic Engineering "Harness design for long-running application development" (24/03/2026), nơi generator và evaluator thống nhất tiêu chí "xong" **trước khi** viết code. Intent Contract (phỏng vấn người dùng ở `/init` và `/add`) là phần bổ sung của repo này, không có trong phần tóm tắt bài gốc đã dùng.
 
 ## Hai lớp contract
 
@@ -19,7 +19,7 @@ Lớp sau chỉ được thêm tiêu chí, không sửa lớp trước. Giá tr�
 2. **Chỉ hỏi câu làm thay đổi expected output hoặc phạm vi.** Chuyện cách code để agent tự quyết.
 3. **Có phương án đề xuất và lối thoát.** Mỗi câu kèm các lựa chọn, đánh dấu đề xuất, và "bạn tự quyết" (ghi thành assumption).
 4. **Giới hạn vòng.** Tối đa 2 vòng, mỗi vòng tối đa 3 câu (như `/add` hiện nay). Feature nhỏ, rõ thì chỉ xác nhận một lần.
-5. **Ai hỏi:** subagent không nói chuyện với người dùng. Lệnh ở phiên chính hỏi hộ, như `commands/add.md` đang làm.
+5. **Ai hỏi:** subagent không nói chuyện với người dùng. Lệnh ở phiên chính hỏi hộ bằng `AskUserQuestion` **ngay trong cùng lượt**, vì quyền của lệnh hết khi lượt kết thúc (phát hiện khi chạy thật: ghi file sau câu trả lời gõ trong chat bị từ chối). Không có công cụ này thì planner tự quyết và proposal để chờ duyệt.
 6. **Không người trực thì không hỏi.** `--no-interview`, headless, intake và nguồn ngoài giữ hành vi hiện tại: agent quyết và liệt kê assumption.
 
 Ví dụ một vòng:
@@ -61,7 +61,7 @@ Thêm trường tùy chọn `confirmed_by`: `user` (người dùng đã thấy �
 
    Chỉ tạo feature mà stack và preset thực sự cần; project nhỏ có thể gộp thành một.
 3. Người dùng review danh sách trước khi finalize.
-4. Sau finalize: hỏi "muốn đặc tả feature nào trước?", đi qua đúng luồng `/add`. Feature sản phẩm đầu tiên `depends_on` feature nền tảng. Người dùng dừng lúc nào cũng được.
+4. Sau finalize: `/init` hướng người dùng chạy `/add` cho feature đầu tiên (không lồng luồng `/add` vào `/init`, để quyền và proposal của hai lệnh tách bạch). Feature sản phẩm đầu tiên `depends_on` feature nền tảng. Người dùng dừng lúc nào cũng được.
 
 ### `/init` cho brownfield (project đã có)
 
@@ -168,13 +168,11 @@ Tự động chuyển `needs_revision` thành `needs_human` khi `round > max_rou
 
 ## Schema contract
 
-Lưu ở `.harness/contracts/<ID>.json`. Đây là **state**, không phải spec: nằm cạnh `attempts`, `notes`, không đụng `feature_list.json` đã khóa.
+Nội dung lưu ở `.harness/contracts/<ID>.json`, không đụng `feature_list.json` đã khóa. Đã implement khác bản nháp ban đầu: `state`, `round` và các hash nằm ở file riêng `<ID>.state.json` do `contract.sh` ghi (file nội dung do coder viết và không được chứa chúng); mỗi tiêu chí có `covers` (số thứ tự bước) để script kiểm độ phủ. Duyệt khóa cả hash spec của feature: spec đổi thì contract cũ thành `stale`. Hash chỉ bắt được thay đổi vô ý, không chống giả mạo vì agent ghi được vào `.harness/`; C2 cần gate tự chụp và so như guard `GOAL.md`.
 
 ```json
 {
   "feature": "F007",
-  "round": 1,
-  "state": "proposed",
   "scope": {
     "in": ["POST /api/checkout rejects empty cart"],
     "out": ["payment provider integration"]
@@ -184,7 +182,8 @@ Lưu ở `.harness/contracts/<ID>.json`. Đây là **state**, không phải spec
       "id": "C001",
       "text": "Empty cart returns 400 with error message",
       "kind": "example",
-      "ref": "EX001"
+      "ref": "EX001",
+      "covers": [1]
     },
     {
       "id": "C002",
@@ -208,7 +207,7 @@ Lưu ở `.harness/contracts/<ID>.json`. Đây là **state**, không phải spec
 - `kind`: `example` (tham chiếu example đã khóa), `proposed_example` (example mới, cùng schema `input/expect/assertions` và cùng quy tắc: kiểm tra được bằng máy, không chứa lệnh shell), `verify` (tham chiếu lệnh `verify` đã có), `probe` (hành vi tester phải thử, mô tả bằng lời kèm điều kiện quan sát được).
 - `assumptions` là chỗ coder nói thẳng điều spec không nói. Reviewer quyết: chấp nhận, bắt sửa, hay `needs_human` nếu là quyết định sản phẩm.
 - Review lưu ở `.harness/contracts/<ID>.review-<round>.json`: `{"verdict": "...", "findings": [{"criterion": "C002", "issue": "..."}]}`. Hai bên giao tiếp qua file, giống bài gốc.
-- Khi `approved`: ghi `approved_sha256` của file contract. Mọi thay đổi sau đó là lỗi.
+- Khi `approved`: ghi `approved_sha256` vào file state. Mọi thay đổi nội dung sau đó là lỗi.
 
 ## Checklist của reviewer
 
@@ -258,7 +257,7 @@ Contract được duyệt **chỉ** chạm vào tester qua dữ liệu, nên c�
 ]
 ```
 
-Tên trường `mode` và các giá trị `when` mới là đề xuất; cần khớp với cách `harness-step.sh` đọc `plan`/`task`/`spawn-info` (chưa kiểm tra chi tiết, xem Câu hỏi mở).
+Tên trường `mode` và các giá trị `when` mới là đề xuất; cần khớp với cách `harness-step.sh` đọc `plan`/`task`/`spawn-info` (xem "Ghi chú từ code").
 
 ## Thay đổi theo file
 
@@ -304,13 +303,25 @@ Thứ tự: lớp 1 trước (thay đổi nhỏ, lợi ích rõ), rồi lớp 2.
 | Người dùng gật đại, `confirmed_by: user` mất ý nghĩa | Hiển thị ít example, mỗi cái ngắn; không đánh dấu `user` nếu chỉ approve gộp |
 | Examples cho web không replay được (chưa có adapter playwright) | Tester kiểm bằng tay như hiện nay; ghi rõ trong report |
 
-## Câu hỏi mở
+## Quyết định đã chốt (2026-11-29)
 
-1. `harness-step.sh` hiện xử lý `when` và `plan` thế nào, thêm `mode` và `when` mới có phá vỡ `spawn-info`/`task` không? Cần đọc kỹ trước C2.
-2. Contract state nằm ở file riêng hay trong `feature_list.json` cùng `attempts`? Thiết kế này chọn file riêng để không đụng cơ chế khóa spec; cần kiểm tra `SPEC_STATE_FIELDS` và `restore`.
-3. Feature có `depends_on`: contract của feature phụ thuộc có cần chờ contract của feature kia không? Đề xuất: không, chỉ chờ feature kia `passing` như hiện nay.
-4. `needs_human` ở giai đoạn contract có dùng chung hàng đợi câu hỏi (`ask`/`questions`) không? Đề xuất: dùng chung, thêm nhãn `stage: contract`.
-5. Có cần cho phép người **duyệt tay** contract theo yêu cầu (`require_review: "human"` cho một số feature nhạy cảm) không? Hiện chỉ có đường `needs_human`.
-6. Quy tắc "agent không ghi `GOAL.md`" chỉ nhắc trong prompt hay chặn bằng script (so diff cuối phiên, như read-only tester guard)? Đề xuất: chặn bằng script.
-7. Greenfield: `init.sh` chạy được gì trước khi feature nền tảng xong? Hiện initializer cho phép exit 0 khi chưa có gì để chạy; cần quyết skeleton tối thiểu nào vẫn do initializer tạo.
-8. Brownfield lớn: giới hạn khảo sát đến đâu (hiện baseline khoảng 5-30 feature)?
+| # | Câu hỏi | Quyết định |
+|---|---|---|
+| 1 | Phạm vi đợt này | Chỉ I1 (`/add`), chạy thử rồi mới tiếp |
+| 2 | Khi nào planner hỏi và xác nhận | Luôn cho xem examples một lần trước khi approve; chỉ hỏi thêm khi câu trả lời làm đổi expected hoặc phạm vi |
+| 3 | `confirmed_by: user` | Chỉ khi người dùng trả lời câu hỏi về đúng example đó hoặc xác nhận riêng; approve gộp vẫn là `planner` |
+| 4 | Chặn agent ghi `GOAL.md` | Script kiểm và hoàn lại cuối phiên |
+| 5 | Greenfield | Initializer chỉ viết `init.sh` (exit 0 khi chưa có gì); coder dựng qua feature nền tảng |
+| 6 | Brownfield | Baseline cho luồng chính và API công khai, khoảng 5-15 feature; còn lại ghi `survey.md` |
+| 7 | Vòng `needs_revision` | Lặp trong cùng phiên, tối đa 2 vòng; sửa cả `/run` và runner headless |
+| 8 | Ai duyệt contract | Prompt tester ở chế độ review, tên bước và model cấu hình riêng |
+| 9 | Duyệt tay | Chưa; chỉ qua `needs_human` |
+
+Mặc định kỹ thuật: contract không chờ contract của feature trong `depends_on`; `needs_human` dùng chung `ask`, thêm nhãn `stage: contract`.
+
+## Ghi chú từ code (cho C2)
+
+- Bước pipeline định danh bằng `name` (không có thì `agent`). Hai bước cùng `coder` hoặc `tester` phải có `name` riêng; cấu hình mẫu ở trên cần thêm.
+- Tester guard và `cmd_verify` bật theo tên bước `tester`. Bước duyệt contract cần guard riêng.
+- Runner chạy mỗi bước một lần mỗi phiên; vòng lặp trong phiên phải thêm ở cả `/run` và `harness-run.sh`.
+- Contract lưu file riêng không ảnh hưởng spec lock, nhưng agent ghi được vào `.harness/` nên gate phải tự kiểm hash.

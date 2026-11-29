@@ -62,6 +62,12 @@
       "tolerance": 0
     }
   },
+  "contract": {
+    "mode": "off",
+    "max_rounds": 2,
+    "min_steps": 3,
+    "require_review": true
+  },
   "tester": {
     "read_only": true,
     "allow_paths": []

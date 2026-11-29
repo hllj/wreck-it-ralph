@@ -15,8 +15,8 @@ Every agent runs in a **fresh context**, and all state lives on disk (`.harness/
 | Command | What it does |
 |---|---|
 | `/wreck-it-ralph:setup [--preset web\|cli\|none] [--check] [--refresh]` | Create or repair the `.harness/` scaffold (prerequisites, preset config, wrappers, `.gitignore`). Safe to re-run. |
-| `/wreck-it-ralph:init "<goal>" [--branch NAME] [--allow-dirty]` | Runs setup, then the initializer writes `feature_list.json`, `init.sh` and `progress.md`. The spec is then locked and committed. |
-| `/wreck-it-ralph:add "<request>" [--approve]` | The planner turns a request into small, verifiable features (with `verify` commands and `depends_on`) as a proposal for you to approve. |
+| `/wreck-it-ralph:init "<goal>" [--branch NAME] [--allow-dirty] [--no-interview]` | Runs setup, asks a few questions into `.harness/GOAL.md`, then the initializer drafts `feature_list.json`, `init.sh` and `progress.md`; you review before the spec is locked and committed (`--no-interview`: no questions, no review). |
+| `/wreck-it-ralph:add "<request>" [--approve] [--no-interview]` | The planner drafts verifiable features (with examples, `verify` commands and `depends_on`), asks what would change an expected result or the scope, and files a proposal for you to approve. |
 | `/wreck-it-ralph:backlog [list\|approve P\|reject P\|answer F "..."\|drop F\|priority F N]` | Review proposals, answer questions the loop escalated, drop or reprioritize features. |
 | `/wreck-it-ralph:trust` | Review the repo-supplied config (permissions, commands, MCP servers, custom agents, verify commands) and trust it. |
 | `/wreck-it-ralph:run [--max-sessions N]` | Interactive loop: this session orchestrates fresh coder and tester subagents. |

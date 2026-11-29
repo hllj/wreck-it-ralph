@@ -7,7 +7,8 @@
 # undone by `step.sh end` (it compares the lock with the snapshot taken at `begin`).
 #
 # Usage: backlog.sh <command> [args]
-#   propose [--by NAME] --reason TEXT [--file PATH]   payload JSON on stdin or in PATH:
+#   propose [--by NAME] --reason TEXT [--file PATH] [--confirmed]   payload JSON on stdin or in PATH
+#           (--confirmed keeps examples' "confirmed_by": "user"; only with --by planner|user):
 #           {"add":   [ {feature without status; id optional}, ... ],
 #            "amend": [ {"id":"F012", "description"|"steps"|"verify"|"priority"|"depends_on"|"tags"|"category"|"examples": ..., "add_examples": [ ... ]}, ... ],
 #            "drop":  [ "F013", ... ]}
@@ -17,6 +18,7 @@
 #   reject <PID> [reason]                                          (human only)
 #   drop <ID> [reason]         propose + approve dropping a feature (human only)
 #   priority <ID> <N>          propose + approve a new priority     (human only)
+#   goal <reason>              commit the user's change to GOAL.md  (human only)
 
 set -euo pipefail
 
@@ -82,6 +84,14 @@ dry_run() { # payload pid -> validated result on stdout
   cat "$tmp"; rm -f "$tmp"
 }
 
+# `confirmed_by: "user"` says a human saw that exact example and agreed. Only /add (--by planner) and
+# /example (--by user) may say so, with --confirmed after a real answer; otherwise it is demoted.
+DEMOTE='
+def demote: if type == "array" then map(if type == "object" and .confirmed_by == "user" then .confirmed_by = "planner" else . end) else . end;
+def fix($k): if type == "object" and has($k) then .[$k] |= demote else . end;
+(if has("add") then .add |= map(fix("examples")) else . end)
+| (if has("amend") then .amend |= map(fix("examples") | fix("add_examples")) else . end)'
+
 next_pid() { jq -r '([.proposals[].id | ltrimstr("P") | tonumber? ] | max // 0) + 1 | tostring | if length < 3 then ("00" + .)[-3:] else . end | "P" + .' "$PROPS"; }
 
 props_write() { local tmp="$PROPS.tmp.$$"; jq "$@" "$PROPS" > "$tmp" && mv "$tmp" "$PROPS"; }
@@ -136,18 +146,23 @@ do_propose() { # by reason payload -> prints pid
 cmd="${1:-}"; shift || true
 case "$cmd" in
   propose)
-    by="agent" reason="" file=""
+    by="agent" reason="" file="" confirmed=0
     while [[ $# -gt 0 ]]; do
       case "$1" in
         --by) by="${2:?name required}"; shift 2 ;;
         --reason) reason="${2:?text required}"; shift 2 ;;
         --file) file="${2:?path required}"; shift 2 ;;
+        --confirmed) confirmed=1; shift ;;
         *) die "unknown option: $1" ;;
       esac
     done
     [[ -n "$reason" ]] || die "--reason is required"
     if [[ -n "$file" ]]; then payload="$(cat "$file")"; else payload="$(cat)"; fi
     payload="$(jq -c . <<<"$payload" 2>/dev/null)" || die "payload is not valid JSON"
+    check_payload "$payload"
+    if [[ $confirmed -eq 0 || ( "$by" != planner && "$by" != user ) ]]; then
+      payload="$(jq -c "$DEMOTE" <<<"$payload")" || die "payload has an unexpected shape"
+    fi
     pid="$(do_propose "$by" "$reason" "$payload")"
     echo "proposed $pid (pending human approval: /wreck-it-ralph:backlog approve $pid)"
     ;;
@@ -182,8 +197,20 @@ case "$cmd" in
     [[ -n "${1:-}" && "${2:-}" =~ ^[0-9]+$ ]] || die "usage: priority <ID> <N>"
     pid="$(do_propose human "priority of $1 -> $2" "$(jq -cn --arg id "$1" --argjson n "$2" '{amend: [{id: $id, priority: $n}]}')")"; do_approve "$pid"
     ;;
+  goal) # GOAL.md is not locked, but it must be committed between sessions, or the gate restores it
+    refuse_in_session
+    [[ -n "${1:-}" ]] || die "usage: goal <reason>"
+    [[ -f "$HARNESS_DIR/GOAL.md" ]] || die "$HARNESS_DIR/GOAL.md not found"
+    git rev-parse --git-dir >/dev/null 2>&1 || die "not a git repository"
+    git add -- "$HARNESS_DIR/GOAL.md" || die "could not add $HARNESS_DIR/GOAL.md"
+    if git diff --cached --quiet -- "$HARNESS_DIR/GOAL.md"; then echo "GOAL.md unchanged"
+    else
+      git commit -qm "goal: ${1:0:72}" -- "$HARNESS_DIR/GOAL.md" || die "could not commit (git identity? hooks?)"
+      echo "committed GOAL.md"
+    fi
+    ;;
   *)
-    sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//' >&2
+    sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//' >&2
     exit 1
     ;;
 esac

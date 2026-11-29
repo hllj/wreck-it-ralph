@@ -111,8 +111,8 @@ Sau khi cập nhật, chạy `/wreck-it-ralph:setup --refresh` trong từng dự
 | Lệnh | Làm gì |
 |---|---|
 | `setup [--preset web\|cli\|none] [--check] [--refresh] [--force]` | Tạo hoặc sửa scaffold `.harness/`. Kiểm tra điều kiện, ghi config theo preset, wrapper và các dòng `.gitignore`. Chạy lại an toàn. |
-| `init "<mục tiêu>" [--brownfield] [--preset P] [--branch NAME] [--allow-dirty]` | Chạy setup, rồi agent **initializer** viết `feature_list.json`, `init.sh` và `progress.md` (và `stop.sh` nếu init.sh khởi động server). Spec sau đó bị khoá và commit. `--brownfield` lập bản đồ code có sẵn trước. |
-| `add "<yêu cầu>" [--approve]` | Agent **planner** biến yêu cầu thành các feature nhỏ, kiểm chứng được và nộp một **proposal**. Bạn xem (kể cả mọi lệnh verify) rồi duyệt. Dùng được ở mọi dự án đã khởi tạo, bất cứ lúc nào. |
+| `init "<mục tiêu>" [--brownfield] [--preset P] [--branch NAME] [--allow-dirty] [--no-interview]` | Chạy setup, rồi agent **initializer** viết `feature_list.json`, `init.sh` và `progress.md` (và `stop.sh` nếu init.sh khởi động server). Spec sau đó bị khoá và commit. `--brownfield` lập bản đồ code có sẵn trước. Mặc định lệnh hỏi vài câu, ghi `.harness/GOAL.md` và cho bạn review bản nháp trước khi khóa; dự án mới khi đó chỉ bắt đầu với các feature nền tảng. |
+| `add "<yêu cầu>" [--approve] [--no-interview]` | Agent **planner** soạn nháp các feature kiểm chứng được kèm examples, chỉ hỏi bạn những gì làm đổi expected hoặc phạm vi (tối đa hai vòng; bỏ qua bằng `--no-interview`), rồi nộp một **proposal**. Bạn xem (kể cả mọi example và lệnh verify) rồi duyệt. Example bạn xác nhận khi phỏng vấn được ghi `confirmed_by: user`. Dùng được ở mọi dự án đã khởi tạo, bất cứ lúc nào. |
 | `backlog [list\|approve\|reject\|answer\|drop\|priority ...]` | Quản lý backlog sống: duyệt hoặc từ chối proposal, trả lời câu hỏi vòng lặp chuyển lên, bỏ hoặc đổi ưu tiên feature. |
 | `trust` | Xem lại config do repo cung cấp (quyền, lệnh, MCP server, agent tuỳ biến, lệnh verify) và tin nó. |
 | `run [--max-sessions N]` | Vòng lặp tương tác. Session này điều phối các subagent coder và tester context mới. |

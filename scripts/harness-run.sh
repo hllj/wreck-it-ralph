@@ -77,7 +77,8 @@ $("$PLUGIN_ROOT/scripts/feature-list.sh" list 2>/dev/null | head -60 || true)"
   printf 'Current backlog (read-only context):\n%s\n\n%s\n\nRequest:\n%s\n' "$pctx" "$PLAN_NOTE" "$PLAN_REQUEST" \
     | "$CLAUDE_BIN" "${pargs[@]}" > "$pjson" || die "planner run failed"
   jq -r '.result // ""' "$pjson" | awk '/^```json[[:space:]]*$/{f=1;next} /^```[[:space:]]*$/{if(f){exit}} f' > "$ppayload"
-  if ! jq -e 'type == "object"' "$ppayload" >/dev/null 2>&1 && jq -r '.result // ""' "$pjson" | grep -q '^QUESTIONS:'; then
+  # QUESTIONS wins over any json block: with questions, that block is only the planner's DRAFT.
+  if jq -r '.result // ""' "$pjson" | grep '^QUESTIONS:' >/dev/null; then
     jq -r '.result // ""' "$pjson" | sed -n '/^QUESTIONS:/,$p'
     rm -f "$pjson" "$ppayload"
     echo "The planner needs answers. Add them to the request and run --plan again." >&2

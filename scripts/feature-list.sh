@@ -99,6 +99,7 @@ validate_file() { # path
       type == "object"
       and (.id | type == "string" and test("^EX[0-9]+$"))
       and (.name | type == "string" and length > 0)
+      and ((has("confirmed_by") | not) or (.confirmed_by | IN("user", "planner")))
       and (if has("steps") then (.steps | type == "array" and length > 0 and all(.[]; okio)) else okio end)
       and ((.setup // []) | type == "array" and all(.[]; okfix))
       and ((.cleanup // []) | type == "array" and all(.[]; okfix));
@@ -164,6 +165,13 @@ case "$cmd" in
     need_id "${1:-}"
     [[ "$(q '.features[] | select(.id == $id) | ((.examples // []) | length > 0) and (has_red | not)' --arg id "$1")" == "true" ]] \
       && die "$1 has locked examples but no RED was recorded: run '.harness/feature-list.sh red $1' BEFORE implementing (or 'red $1 --skip \"<why>\"')"
+    # sprint contract gate (config contract.mode; fails closed on a broken setting)
+    crc=0; "$(dirname "${BASH_SOURCE[0]}")/contract.sh" required "$1" || crc=$?
+    case "$crc" in
+      0) "$(dirname "${BASH_SOURCE[0]}")/contract.sh" check "$1" >/dev/null || die "$1 needs an approved sprint contract before it can be claimed" ;;
+      1) ;;
+      *) die "cannot tell whether $1 needs a sprint contract (see the message above)" ;;
+    esac
     upd "$1" 'setst("claimed"; $t) | logev("claim"; ""; $t)'
     echo "claimed $1"
     ;;
@@ -284,7 +292,7 @@ case "$cmd" in
   validate)
     f="$FILE"; [[ "${1:-}" == "--file" ]] && f="${2:?path required}"
     [[ -f "$f" ]] || die "$f not found"
-    validate_file "$f" || die "invalid feature list $f (need unique string ids, description, non-empty steps[], boolean passes or a valid status, depends_on naming existing ids, verify as string or string[], examples[] with id EXnnn, name, input, non-empty expect object, assertions in exact|partial|contains|regex)"
+    validate_file "$f" || die "invalid feature list $f (need unique string ids, description, non-empty steps[], boolean passes or a valid status, depends_on naming existing ids, verify as string or string[], examples[] with id EXnnn, name, input, non-empty expect object, assertions in exact|partial|contains|regex, confirmed_by user|planner)"
     echo "ok: $(jq '.features | length' "$f") features"
     ;;
   lock)
