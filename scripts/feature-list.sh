@@ -265,7 +265,7 @@ case "$cmd" in
       [[ -z "$c" ]] && continue
       rc=0; bash -c "$c" >/dev/null 2>&1 < /dev/null || rc=$?
       [[ $rc -ne 0 ]] && failed=$((failed+1))
-      sum="$sum[$rc] $c; "
+      sum="${sum}[$rc] $c; "
     done <<<"$cmds"
     [[ $rrc -eq 1 ]] && { failed=$((failed+1)); sum="${sum}replay: failing examples; "; }
     if [[ $failed -eq 0 ]]; then
