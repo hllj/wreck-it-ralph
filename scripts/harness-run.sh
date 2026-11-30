@@ -67,7 +67,7 @@ if [[ -n "$PLAN_REQUEST" ]]; then
   pinfo="$("$STEP" agent-info planner)"
   pmodel="$(sed -n 's/^MODEL=//p' <<<"$pinfo" | head -n1)"
   pdef="$(resolve_agent planner)" || die "planner agent not found"
-  PLAN_NOTE="You cannot ask questions in this run (unattended): decide, and list every assumption in the summary. Never answer with QUESTIONS."
+  PLAN_NOTE="You cannot ask questions in this run (unattended): decide, and record every assumption in the assumptions of its feature. Never answer with QUESTIONS."
   pctx="$("$PLUGIN_ROOT/scripts/feature-list.sh" stats 2>/dev/null || true)
 $("$PLUGIN_ROOT/scripts/feature-list.sh" list 2>/dev/null | head -60 || true)"
   pargs=(-p --permission-mode plan --output-format json --allowedTools "Read,Grep,Glob")

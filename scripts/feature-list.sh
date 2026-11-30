@@ -111,7 +111,8 @@ validate_file() { # path
       and ((.status // "todo") | IN("todo", "claimed", "passing", "failing", "needs_human"))
       and ((.depends_on // []) | type == "array" and all(.[]; . as $d | $ids | index($d) != null))
       and ((.verify // []) | (type == "string") or (type == "array" and all(.[]; type == "string")))
-      and ((.examples // []) | type == "array" and all(.[]; okex) and ([.[].id] | length == (unique | length)));
+      and ((.examples // []) | type == "array" and all(.[]; okex) and ([.[].id] | length == (unique | length)))
+      and ((has("assumptions") | not) or (.assumptions | type == "array" and all(.[]; type == "string" and (gsub("\\s"; "") | length > 0))));
     (.features | type == "array" and length > 0)
     and ([.features[].id] | length == (unique | length))
     and ([.features[].id] as $ids | all(.features[]; okfeature($ids)))
@@ -292,7 +293,7 @@ case "$cmd" in
   validate)
     f="$FILE"; [[ "${1:-}" == "--file" ]] && f="${2:?path required}"
     [[ -f "$f" ]] || die "$f not found"
-    validate_file "$f" || die "invalid feature list $f (need unique string ids, description, non-empty steps[], boolean passes or a valid status, depends_on naming existing ids, verify as string or string[], examples[] with id EXnnn, name, input, non-empty expect object, assertions in exact|partial|contains|regex, confirmed_by user|planner)"
+    validate_file "$f" || die "invalid feature list $f (need unique string ids, description, non-empty steps[], boolean passes or a valid status, depends_on naming existing ids, verify as string or string[], examples[] with id EXnnn, name, input, non-empty expect object, assertions in exact|partial|contains|regex, confirmed_by user|planner, assumptions as a list of non-blank strings)"
     echo "ok: $(jq '.features | length' "$f") features"
     ;;
   lock)

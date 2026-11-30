@@ -167,6 +167,62 @@ check "approved spec keeps confirmed_by"                  '.harness/backlog.sh a
 jq '.add[0].examples[0].confirmed_by="agent" | del(.amend)' $LOGD/cb.json > $LOGD/cb2.json
 check "unknown confirmed_by value is refused"             '! .harness/backlog.sh propose --by planner --reason "bad" --file $LOGD/cb2.json >/dev/null 2>&1'
 
+echo "feature assumptions"
+new_project 2
+FL=.harness/feature-list.sh
+set_as() { jq --argjson a "$1" '.features[0].assumptions = $a' .harness/feature_list.json > .harness/x && mv .harness/x .harness/feature_list.json; }
+check "a feature without assumptions is valid"   '$FL validate >/dev/null'
+set_as '["blank text counts as empty"]'
+check "string assumptions are valid"             '$FL validate >/dev/null'
+set_as '[]'
+check "an empty list is valid"                   '$FL validate >/dev/null'
+for bad_as in '"one"' '[""]' '["  "]' '[1]' '[{"a":1}]' 'false' 'null'; do
+  set_as "$bad_as"
+  check "assumptions $bad_as is refused"         '! $FL validate >/dev/null 2>&1'
+done
+check "the refusal names assumptions"            'out_has "assumptions" $FL validate'
+set_as '["a"]'; $FL lock >/dev/null; set_as '["b"]'
+check "editing an assumption breaks the lock"    '! $FL verify-lock 2>/dev/null'
+check "restore reverts it"                       '$FL restore >/dev/null && [[ "$(jq -r ".features[0].assumptions[0]" .harness/feature_list.json)" == a ]]'
+
+new_project 2
+BL=.harness/backlog.sh
+F=.harness/feature_list.json
+as() { jq -c --arg id "$1" '.features[] | select(.id == $id) | .assumptions' $F; }
+prop() { echo "$1" > $LOGD/as.json; $BL propose --by "${2:-planner}" --reason "as" --file $LOGD/as.json >/dev/null 2>&1 && $BL approve all >/dev/null 2>&1; }
+check "add carries assumptions"                  'prop "{\"add\":[{\"description\":\"n\",\"steps\":[\"s\"],\"assumptions\":[\"a\"]}]}" && [[ "$(as F003)" == "[\"a\"]" ]]'
+check "a blank assumption is refused at propose" '! prop "{\"add\":[{\"description\":\"m\",\"steps\":[\"s\"],\"assumptions\":[\"\"]}]}"'
+$FL claim F003 >/dev/null; $FL pass F003 >/dev/null; git add -A; git commit -qm passed
+echo '{"amend":[{"id":"F003","assumptions":["b"]}]}' > $LOGD/as.json
+check "a pending proposal changes nothing"       '$BL propose --by coder --reason "as" --file $LOGD/as.json >/dev/null 2>&1 && [[ "$(as F003)" == "[\"a\"]" ]] && $FL verify-lock'
+check "approval replaces the list and re-locks"  '$BL approve all >/dev/null 2>&1 && [[ "$(as F003)" == "[\"b\"]" ]] && $FL verify-lock'
+check "a passing feature returns to todo"        '[[ "$(jq -r ".features[2].status" $F)" == todo ]]'
+check "amending another field keeps them"        'prop "{\"amend\":[{\"id\":\"F003\",\"priority\":9}]}" && [[ "$(as F003)" == "[\"b\"]" ]]'
+check "an empty list clears them"                'prop "{\"amend\":[{\"id\":\"F003\",\"assumptions\":[]}]}" && [[ "$(as F003)" == "[]" ]]'
+$FL ask F001 "which?" >/dev/null
+check "a needs_human feature keeps its question" 'prop "{\"amend\":[{\"id\":\"F001\",\"assumptions\":[\"c\"]}]}" && [[ "$(jq -r ".features[0] | .status + \"|\" + .question" $F)" == "needs_human|which?" ]] && [[ "$(as F001)" == "[\"c\"]" ]]'
+
+has_all() { local f="$ROOT/$1" p; shift; for p in "$@"; do grep -qi -- "$p" "$f" || return 1; done; }
+check "planner sweeps the seven points"          'has_all agents/planner.md "invalid or over-limit input" "existing data" "destructive" "output format" "default" "repeated or interrupted" "out of scope"'
+check "planner outputs capped assumptions"       'has_all agents/planner.md "\"assumptions\"" "at most 8"'
+check "/add shows assumptions per feature"       'has_all commands/add.md "each feature.s .assumptions."'
+check "/backlog and intake show them"            'has_all commands/backlog.md "each feature.s .assumptions." && has_all commands/intake.md "each feature.s .assumptions."'
+check "coder honours them and proposes a change" 'grep -q "Locked assumptions.*ask.*backlog.sh propose" "$ROOT/agents/coder.md"'
+check "tester fails behaviour against them"      'grep -q "contradicts a locked assumption.*fail" "$ROOT/agents/tester.md"'
+check "/backlog answer points to the amend"      'grep -q "contradicts a locked assumption" "$ROOT/commands/backlog.md"'
+
+# a coder finds an assumption wrong: the amend is approved while the question is still open, then answered
+new_project 1
+$FL lock >/dev/null
+echo '{"amend":[{"id":"F001","assumptions":["empty text errors"]}]}' > $LOGD/as.json
+$BL propose --by coder --reason "as" --file $LOGD/as.json >/dev/null 2>&1; $FL ask F001 "P001: should empty text error?" >/dev/null
+check "approve then answer hands the coder the new list" '$BL approve P001 >/dev/null 2>&1 && $FL answer F001 "yes, error" >/dev/null && [[ "$(jq -r ".features[0] | .status + \"|\" + .assumptions[0]" $F)" == "todo|empty text errors" ]]'
+check "/backlog approves before it records the answer"   'grep -q "approve it first.*then record the answer" "$ROOT/commands/backlog.md"'
+check "/backlog holds the answer when approval is refused" 'grep -q "do not record the answer yet" "$ROOT/commands/backlog.md"'
+check "/backlog offers to reject an unwanted amend"      'grep -q "confirms the assumption.*backlog.sh reject" "$ROOT/commands/backlog.md"'
+check "coder names the proposal in its question"         'grep -q "proposal id in the question" "$ROOT/agents/coder.md"'
+check "coder does not build against a still-locked assumption" 'grep -q "answer contradicts a still-locked assumption.*do not build" "$ROOT/agents/coder.md"'
+
 echo "coverage engine + gaps"
 new_project 2
 CV=.harness/coverage.sh

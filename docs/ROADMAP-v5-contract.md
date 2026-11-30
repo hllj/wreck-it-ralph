@@ -1,6 +1,6 @@
 # Roadmap v5: Intent Contract và Sprint Contract
 
-Trạng thái: **I1 đã implement và chạy thử với agent thật; I2 đã implement; C1, C2, C3 đã implement; C4 đã đo (xem "Kết quả C4": giữ mặc định `off`); các mốc khác là thiết kế, chưa implement.** Sprint Contract học từ bài Anthropic Engineering "Harness design for long-running application development" (24/03/2026), nơi generator và evaluator thống nhất tiêu chí "xong" **trước khi** viết code. Intent Contract (phỏng vấn người dùng ở `/init` và `/add`) là phần bổ sung của repo này, không có trong phần tóm tắt bài gốc đã dùng.
+Trạng thái: **I1 đã implement và chạy thử với agent thật; I2 đã implement; C1, C2, C3 đã implement; C4 đã đo (xem "Kết quả C4": giữ mặc định `off`); các mốc khác là thiết kế, chưa implement.** Sprint Contract là tính năng **thử nghiệm**: mặc định `off`, không phát triển tiếp phần thương lượng, và contract đã duyệt hiện không mở lại được (chỉ thành `stale` khi spec đổi). Việc làm rõ ý định chuyển sang lúc thêm feature: [thiết kế](superpowers/specs/2026-11-30-add-clarify-intent-design.md). Sprint Contract học từ bài Anthropic Engineering "Harness design for long-running application development" (24/03/2026), nơi generator và evaluator thống nhất tiêu chí "xong" **trước khi** viết code. Intent Contract (phỏng vấn người dùng ở `/init` và `/add`) là phần bổ sung của repo này, không có trong phần tóm tắt bài gốc đã dùng.
 
 ## Hai lớp contract
 
@@ -288,6 +288,8 @@ Khuyến nghị:
 - Đánh đổi: một lỗ hổng thật bị phát hiện muộn có thể chỉ thành ghi chú.
 
 ## Cấu hình
+
+Thử nghiệm: để `mode: off` trừ khi chấp nhận các giới hạn ở đầu tài liệu.
 
 ```json
 "contract": {
