@@ -58,6 +58,7 @@ L1 and L2 never commit to your branch. `setup --notify` adds desktop notificatio
 - The coder may only *claim*.
 - The gate runs each feature's `verify` commands itself; if one fails, the feature fails and the tester is skipped.
 - Only the tester marks a feature *passing*. An unverified pass is reset.
+- A retry is checked within the reported defects: other new findings fail it only if they are blockers or major regressions, the rest become a proposal (`tester.recheck: "full"` turns this off).
 - The spec is locked and changes only through approved proposals.
 - A feature that keeps failing, or that needs a decision, is escalated to `needs_human`, and the loop moves on.
 - The tree is committed clean after every session.

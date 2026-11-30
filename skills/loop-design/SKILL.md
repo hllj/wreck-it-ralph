@@ -94,6 +94,7 @@ Recipes (check what is installed with `.harness/doctor.sh`):
   - `library` has no tester, so every feature must have `verify` tests.
   - `api` and `data` make the tester exercise real requests and real outputs.
 - **Existing code.** Use `init --brownfield` so the current behaviour becomes baseline features that guard against regressions.
+- **Retries.** `tester.recheck: "scoped"` (default) re-checks a failed feature against its reported defects, replay, contract and regressions; other non-blocking findings become proposals. Use `"full"` when a late `major` defect must still block.
 - **Cheaper verifiers.** Give the tester and curator a cheaper `model`, and keep the strongest model for the coder.
 
 **Tools of the built-in agents.** Coder, tester, initializer and curator load only shell and file tools (plus a `playwright` MCP server where they need a browser). A project that needs its own MCP server or a skill inside one of them copies the definition to `.harness/agents/<role>.md`, which runs with every tool.

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Scoped re-check of a failed feature (on by default).** After a tester `fail`, the next verdicts require every reported defect to be fixed, and a new finding blocks only if it is a `blocker` or a `major` regression; other new findings become one proposal. So a `major` defect found late no longer blocks. `tester.recheck: "full"` turns this off. The saving is an estimate (5-10%) and has not been measured with real agents.
+- **Behaviour change:** every finding needs `severity` and `observed`, and a `fail` with only a note is refused: it needs a failed example, a failed contract criterion or a finding.
 - **Usage is recorded by code in `/run`.** A `SubagentStop` hook queues each agent's transcript and the gates read it: all token kinds, model and an estimated cost (`scripts/prices.json`, `config.pricing`). `budget.max_cost_usd` now applies to `/run`. The main session is shown as `orchestrator` and counted nowhere. `/run` no longer records the ledger itself.
 - **Built-in agents load only the tools they need.** Coder, tester, initializer and curator list their tools: no skills, no MCP server other than `playwright`. Copy an agent to `.harness/agents/` to give it everything. Headless runs also pass `--tools`, `--disable-slash-commands` and, with the harness MCP file, `--strict-mcp-config`. `doctor` warns about a `web` project without a `playwright` server.
 - **`step.sh progress <ID>`** gives agents a bounded excerpt of `progress.md`; coder and tester use it.

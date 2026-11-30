@@ -1,6 +1,6 @@
 # Thiết kế: kiểm lại có phạm vi
 
-Ngày 2026-11-30. Trạng thái: **đã duyệt (2026-11-30), chưa implement.**
+Ngày 2026-11-30. Trạng thái: **đã duyệt và implement (2026-12-01); chưa đo với agent thật.**
 
 ## Ý định và lý do
 

@@ -235,7 +235,26 @@ Tester đưa verdict bằng `.harness/report.sh <ID> <verdict> "<ghi chú>"`:
 | `blocked` | Không test được (app hoặc môi trường). Feature giữ nguyên trạng thái claimed và không tính lần thử. Nếu mọi feature claimed đều blocked, vòng lặp dừng với mã 9. |
 | `inconclusive` | Chưa đủ bằng chứng; thành một câu hỏi cho bạn (`needs_human`). |
 
-`fail` còn nhận `--findings <file.json>`: một mảng JSON các `{kind, criterion, input, expected, observed, severity}`. Findings được lưu trong `report.json` và nhắc lại trong tác vụ kế tiếp của coder, để coder nhận được điều tester quan sát thay vì một bản diễn đạt lại.
+`--findings <file.json>` là một mảng JSON các `{kind, criterion, input, expected, observed, severity}`. Mỗi finding bắt buộc có `severity` (`blocker`, `major`, `minor`) và `observed` (đã chạy gì và thấy gì), và `fail` bị từ chối nếu không ghi được lỗi nào: một example fail, một tiêu chí contract fail, hoặc một finding. Chỉ ghi chú thì không đủ. Finding được lưu trong `report.json` và lặp lại trong task kế của coder, nên coder nhận đúng điều tester quan sát thay vì một bản diễn lại.
+
+| Mức | Nghĩa |
+|---|---|
+| `blocker` | Mất hoặc hỏng dữ liệu, lộ secret hay lỗ hổng bảo mật, crash, hành vi chính trong description không dùng được, hoặc trái một assumption đã khoá. |
+| `major` | Một lời hứa trong description sai ở trường hợp không chính. |
+| `minor` | Câu chữ, hình thức, bất tiện không làm sai kết quả. |
+
+#### Kiểm lại có phạm vi
+
+Lần kiểm đầu của một feature là kiểm đầy đủ. Một `fail` ghi các lỗi đang mở (`D1`, `D2`, …) vào `evidence/<ID>/open-findings.json`, và các verdict sau là kiểm lại khi file đó khớp spec của feature và khớp hash giữ trong lịch sử attempt, đồng thời feature đã fail kể từ lần bạn trả lời hoặc lần pass gần nhất. Spec đã đổi, bạn vừa trả lời, file mất hoặc bị sửa, hay chỉ fail do verify gate thì kiểm đầy đủ. `harness-recheck.sh scope <ID>` (trong `scripts/` của plugin) cho biết đang ở chế độ nào.
+
+Khi kiểm lại, tester vẫn replay mọi example, kiểm mọi tiêu chí contract, kiểm hồi quy và kiểm từng lỗi đang mở (`--prior <file.json>`: `[{id, status: fixed|still_broken|not_run, observed}]`), nhưng không mở vòng thăm dò mới.
+
+| Verdict | Được nhận khi |
+|---|---|
+| `pass` | Đủ bằng chứng như thường, mọi lỗi mở là `fixed`, và không có `blocker` mới hay hồi quy `major` mới. |
+| `fail` | Example hoặc tiêu chí fail, lỗi `still_broken`, `blocker` mới, hoặc hồi quy `major` hay `blocker` mới. |
+
+Các phát hiện mới còn lại không bị mất và không chặn: script gom thành một proposal (bởi `tester`, mỗi finding một feature) chờ `/wreck-it-ralph:backlog`. Đặt `"tester": {"recheck": "full"}` trong config để lần thử lại được kiểm kỹ như lần đầu; quy tắc về findings vẫn áp dụng.
 
 Cuối mỗi session, gate reset mọi feature có example đã pass mà không có bằng chứng replay đầy đủ. `report.json` và `report.md` trong thư mục evidence cho thấy các example, coverage và cách bạn tự replay.
 
@@ -492,7 +511,7 @@ Skill `loop-design` đi kèm dạy Claude cách thiết lập và tinh chỉnh m
   ],
   "allow_dirty": false,
   "lock_timeout_minutes": 120,
-  "tester": { "read_only": true, "allow_paths": [] },
+  "tester": { "read_only": true, "allow_paths": [], "recheck": "scoped" },
   "calibration": { "enabled": true, "max_false_positive_rate": 0 },
   "replay": { "adapter": "", "base_url": "http://127.0.0.1:3000", "command": "", "timeout_seconds": 30 },
   "contract": { "mode": "off", "max_rounds": 2, "min_steps": 3, "require_review": true },
@@ -505,7 +524,7 @@ Skill `loop-design` đi kèm dạy Claude cách thiết lập và tinh chỉnh m
 - **`every`:** chạy bước khi đã qua N session kể từ lần nó thành công gần nhất (`note <step> ok`), nên lần bị lỡ được chạy bù ở session sau.
 - **`when`:** `always`, `claimed` hoặc `failing`. Verify gate chạy trước bước `claimed` đầu tiên.
 - **Không có tester:** nếu pipeline không có `tester`, các claim vượt qua verify gate được chấp nhận là pass.
-- **`tester`:** `read_only` (mặc định true) bật bảo vệ cây sản phẩm, `allow_paths` liệt kê đường dẫn nó bỏ qua. **`calibration`:** `enabled` (mặc định true) chạy các case đáp án biết trước ở đầu một run, `max_false_positive_rate` là ngưỡng cho `calibrate.sh report --check`.
+- **`tester`:** `read_only` (mặc định true) bật bảo vệ cây sản phẩm, `allow_paths` liệt kê đường dẫn nó bỏ qua. **`calibration`:** `enabled` (mặc định true) chạy các case đáp án biết trước ở đầu một run, `max_false_positive_rate` là ngưỡng cho `calibrate.sh report --check`. `recheck` (`scoped` mặc định, hoặc `full`) quyết định lần thử lại có kiểm trong phạm vi lỗi đã báo hay không.
 - **`contract`:** sprint contract thử nghiệm; `mode` là `off`, `auto` hoặc `all`. `contract.proposer_model` và `reviewer_model` đặt model cho hai bước.
 - **`replay`:** `adapter` là `http` hoặc `cli` (mặc định theo preset: `api` và `web` dùng `http`, `cli` dùng `cli`); `base_url` (hoặc biến môi trường `BASE_URL`) là app đang chạy; `command` là file thực thi cho adapter `cli`.
 - **`coverage`:** `tool` tự phát hiện (`go.mod` → go, `package.json` → node, dấu hiệu Python → python); `cmd` và `format` thay runner có sẵn; `runner` chọn vitest, jest, c8 hoặc nyc; `omit` nhận glob; `mode` là `report` hoặc `gate`.
