@@ -29,14 +29,24 @@ scope() { # id
     [[ "$mode" == full ]] || echo "recheck: WARNING tester.recheck must be \"scoped\" or \"full\", not \"$mode\"; using a full check" >&2
     return 0
   fi
+  key="$(runkey)"
+  # a re-check pass earlier in this tester run: a correcting report is judged against the same defects
+  local passed="$HARNESS_DIR/evidence/$id/recheck-pass.json"
+  if [[ -n "$key" ]] && jq -e --arg k "$key" '.run == $k' "$passed" >/dev/null 2>&1; then
+    hash="$("$FL" spec-hash "$id")" || return 0
+    jq -c --arg s "$hash" 'select(.spec == $s) | .base // empty' "$passed"
+    return 0
+  fi
   jq -e '(.open | type == "array") and (.next | type == "number")' "$f" >/dev/null 2>&1 || return 0
   hash="$("$FL" spec-hash "$id")" || return 0
   [[ "$(jq -r '.spec // ""' "$f")" == "$hash" ]] || return 0
-  want="$(jq -r --arg id "$id" '.features[] | select(.id == $id) | [(.attempts // [])[] | .defects // empty] | last // ""' "$HARNESS_DIR/feature_list.json")"
+  # only a defects hash recorded after the last human answer or pass counts
+  want="$(jq -r --arg id "$id" '.features[] | select(.id == $id) | (.attempts // []) as $a
+    | ([$a | to_entries[] | select(.value.event == "answer" or .value.event == "pass") | .key] | max // -1) as $last
+    | [$a | to_entries[] | select(.key > $last) | .value.defects // empty] | last // ""' "$HARNESS_DIR/feature_list.json")"
   [[ -n "$want" && "$want" == "$(sha < "$f")" ]] || return 0
   fails="$("$FL" failures "$id")" || return 0
   [[ "$fails" -gt 0 ]] || return 0
-  key="$(runkey)"
   # a second report in the same tester run is judged against what the first one was judged against
   if [[ -n "$key" && "$(jq -r '.run // ""' "$f")" == "$key" ]]; then jq -c '.base // empty' "$f"; else jq -c '{open, next}' "$f"; fi
 }

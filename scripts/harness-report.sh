@@ -179,13 +179,18 @@ unknown="$(jq -r '.unknown | join(", ")' <<<"$judged")"
 if [[ "$DECISION" == pass && -n "$scope" ]] && ! jq -e '(.unfixed | length) == 0 and .blocking == 0' <<<"$judged" >/dev/null; then
   echo "report: $ID is on a re-check and cannot pass. Open defects not fixed: $(jq -r '.unfixed | join(", ") | if . == "" then "none" else . end' <<<"$judged"); new blocking findings: $(jq -r .blocking <<<"$judged")" >&2
   echo "        report every open defect with --prior <file.json>; a defect that is still broken or a new blocker means the verdict is fail" >&2
+  echo "        a defect you could not check (not_run) rules out pass: report blocked (cannot test) or inconclusive (cannot decide), never fixed" >&2
   exit 1
 fi
 if [[ "$DECISION" == fail ]] && ! jq -en --argjson s "$summary" --argjson c "$contract" --argjson f "$FINDINGS" --argjson j "$judged" \
      '$s.failed > 0 or ($c.failed // 0) > 0 or (if $j.recheck then ($j.still | length) > 0 or $j.blocking > 0 else ($f | length) > 0 end)' >/dev/null; then
   if [[ -n "$scope" ]]; then
     echo "report: $ID is on a re-check: it fails only for a failed example or criterion, an open defect reported still_broken (--prior), or a new blocker or major regression." >&2
-    echo "        Nothing here blocks: report pass (with --prior) and put what you found in --findings; it becomes a proposal." >&2
+    if jq -e 'any(.prior[]; .status == "not_run")' <<<"$judged" >/dev/null; then
+      echo "        An open defect is not_run: report blocked (cannot test) or inconclusive (cannot decide). Never mark it fixed without seeing it." >&2
+    else
+      echo "        Nothing here blocks: report pass (with --prior) and put what you found in --findings; it becomes a proposal." >&2
+    fi
   else
     echo "report: a fail needs a recorded defect: a failed example (replay.sh $ID), a failed contract criterion (--criteria), or at least one finding (--findings <file.json>)" >&2
   fi
@@ -236,13 +241,21 @@ jq -n --arg id "$ID" --arg s "$status" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 } > "$DIR/report.md"
 
 case "$DECISION" in
-  pass) "$FL" pass "$ID" && rm -f "$DIR/open-findings.json" ;;
+  pass)
+    if "$FL" pass "$ID"; then
+      rm -f "$DIR/open-findings.json" "$DIR/recheck-pass.json"
+      run="$("$HERE/harness-recheck.sh" runkey)"
+      if [[ -n "$scope" && -n "$run" ]]; then # a later report in this run is still a re-check
+        jq -cn --arg spec "$("$FL" spec-hash "$ID")" --arg run "$run" --argjson base "$scope" '{spec: $spec, run: $run, base: $base}' > "$DIR/recheck-pass.json"
+      fi
+    else false; fi ;;
   fail)
     bad="$(jq -r '[.criteria[]? | select(.status == "fail") | .id] | join(", ")' <<<"$contract")"
     # the open defects: what a re-check has to see fixed. Their hash goes into the attempt history, so an edited file is ignored.
     jq -cn --arg spec "$("$FL" spec-hash "$ID")" --arg run "$("$HERE/harness-recheck.sh" runkey)" --argjson j "$judged" --argjson base "${scope:-null}" \
       '{spec: $spec, run: $run, next: $j.next, open: $j.open, base: $base}' > "$DIR/open-findings.json" \
       || die "cannot record the open defects of $ID"
+    rm -f "$DIR/recheck-pass.json"
     "$FL" fail "$ID" "$NOTE${bad:+ (failed contract criteria: $bad)}" "$(sha < "$DIR/open-findings.json")" ;;
   blocked) "$FL" blocked "$ID" "$NOTE" ;;
   inconclusive) "$FL" ask "$ID" "$NOTE" ;;

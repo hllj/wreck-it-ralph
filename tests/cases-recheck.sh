@@ -128,6 +128,28 @@ new_project 1; $S begin --new-run >/dev/null 2>&1; $FL claim F001 >/dev/null; OU
 check "a first check has no re-check text"       '! grep -q "RE-CHECK" <<<"$OUT"'
 check "the tester prompt covers re-checks"       'grep -q "^## Re-check mode" "$ROOT/agents/tester.md" && grep -q -- "--prior" "$ROOT/agents/tester.md" && grep -q "blocker" "$ROOT/agents/tester.md"'
 
+echo "recheck: review findings"
+SC() { "$ROOT/scripts/harness-recheck.sh" scope F001; }
+retry; $FL ask F001 "which?" >/dev/null; $FL answer F001 "that" >/dev/null; $FL claim F001 >/dev/null
+$FL fail F001 "verify gate" >/dev/null; $FL claim F001 >/dev/null
+check "a gate fail after an answer stays a full check" '[[ -f $O && -z "$(SC)" ]]'
+
+retry; echo '{"run":1,"session":2,"tester_started_at":"2026-11-30T10:00:00Z"}' > .harness/.step_state.json
+pr fixed; $R F001 pass "" --prior $LOGD/p.json >/dev/null 2>&1; fnd minor
+check "same run: pass then a minor fail is refused" '! $R F001 fail x --prior $LOGD/p.json --findings $LOGD/f.json >/dev/null 2>&1 && [[ "$(st_of F001)" == PASS ]]'
+pr still_broken
+check "same run: pass can be corrected to still broken" '$R F001 fail x --prior $LOGD/p.json >/dev/null 2>&1 && [[ "$(st_of F001)" == FAIL ]] && jq -e "[.open[].id]==[\"D1\"]" $O >/dev/null'
+echo '{"run":1,"session":3,"tester_started_at":"2026-11-30T12:00:00Z"}' > .harness/.step_state.json; $FL claim F001 >/dev/null
+check "the next run is scoped on that fail"  'SC | jq -e "[.open[].id]==[\"D1\"]" >/dev/null'
+retry; echo '{"run":1,"session":2,"tester_started_at":"2026-11-30T10:00:00Z"}' > .harness/.step_state.json
+pr fixed; $R F001 pass "" --prior $LOGD/p.json >/dev/null 2>&1
+echo '{"run":1,"session":3,"tester_started_at":"2026-11-30T12:00:00Z"}' > .harness/.step_state.json
+check "a later run after a pass is a full check" '[[ -z "$(SC)" ]]'
+
+retry; pr not_run
+check "not run: both refusals point to blocked or inconclusive" '! $R F001 pass "" --prior $LOGD/p.json >$LOGD/n1.log 2>&1 && ! $R F001 fail x --prior $LOGD/p.json >$LOGD/n2.log 2>&1 && grep -q "blocked.*inconclusive" $LOGD/n1.log && grep -q "blocked.*inconclusive" $LOGD/n2.log && ! grep -q "report pass" $LOGD/n2.log'
+check "the tester prompt says what to do when a defect cannot be checked" 'sed -n "/^## Re-check mode/,/^## Procedure/p" "$ROOT/agents/tester.md" | grep -q "not_run.*blocked.*inconclusive"'
+
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   echo; echo "passed: $PASS  failed: $FAIL"
   [[ $FAIL -eq 0 ]]
