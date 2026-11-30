@@ -1,6 +1,6 @@
 # Thiết kế: đo đúng chi phí và cắt phần lãng phí
 
-Ngày 2026-11-30. Trạng thái: **đã duyệt và implement (2026-11-30); chưa chạy với agent thật, chưa đo mức tiết kiệm.**
+Ngày 2026-11-30. Trạng thái: **đã duyệt và implement (2026-11-30); đo một lần mỗi bên trên backlog CLI nhỏ (xem CHANGELOG: 1,58 → 0,80 USD); preset `web` và headless chưa thử với agent thật.**
 
 ## Ý định và lý do
 
