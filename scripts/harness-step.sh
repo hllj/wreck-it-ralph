@@ -270,16 +270,17 @@ num_ok() { [[ "$1" =~ ^[0-9]+([.][0-9]+)?$ ]]; }
 ledger_totals() { # -> "cost tokens runs" for the current run (state .run)
   local run; run="$(st_get run)"
   if [[ -z "$run" || ! -f "$LEDGER" ]]; then echo "0 0 0"; return 0; fi
-  jq -rs --argjson run "$run" '[.[] | select(.run == $run)] as $e
+  jq -rs --argjson run "$run" '[.[] | select(.run == $run and .agent != "orchestrator")] as $e
     | "\([$e[].cost_usd // 0] | add // 0 | . * 10000 | round / 10000) \([$e[] | (.input_tokens // 0) + (.output_tokens // 0) + (.cache_creation_tokens // 0) + (.tokens // 0)] | add // 0) \($e | length)"' "$LEDGER" 2>/dev/null || echo "0 0 0"
 }
 ledger_cache_read() { # cache-read tokens of the current run (not part of TOKENS)
   local run; run="$(st_get run)"
   if [[ -z "$run" || ! -f "$LEDGER" ]]; then echo 0; return 0; fi
-  jq -rs --argjson run "$run" '[.[] | select(.run == $run) | .cache_read_tokens // 0] | add // 0' "$LEDGER" 2>/dev/null || echo 0
+  jq -rs --argjson run "$run" '[.[] | select(.run == $run and .agent != "orchestrator") | .cache_read_tokens // 0] | add // 0' "$LEDGER" 2>/dev/null || echo 0
 }
 run_minutes() { local run; run="$(st_get run)"; if [[ -n "$run" ]]; then echo $(( ($(date +%s) - run) / 60 )); else echo 0; fi; }
 
+collect_usage() { "$PLUGIN_ROOT/scripts/harness-usage.sh" collect; } # queued agent transcripts -> ledger lines
 cmd_ledger() {
   local sub="${1:-}"; shift || true
   case "$sub" in
@@ -302,6 +303,7 @@ cmd_ledger() {
          input_tokens: n($itok), output_tokens: n($otok), cache_creation_tokens: n($ccre), cache_read_tokens: n($cread), duration_ms: n($ms), turns: n($turns)} | with_entries(select(.value != null))' >> "$LEDGER"
       echo "recorded"
       ;;
+    collect) collect_usage ;;
     total)
       local t; read -r -a t <<<"$(ledger_totals)"
       emit COST "${t[0]}"; emit TOKENS "${t[1]}"; emit CACHE_READ "$(ledger_cache_read)"; emit MINUTES "$(run_minutes)"; emit RUNS "${t[2]}"
@@ -318,11 +320,12 @@ cmd_ledger() {
         esac
       done
       local tbl
-      tbl="$(jq -rs --arg run "$run" --arg by "$by" '
+      tbl="$(jq -rs --arg run "$run" --arg by "$by" --arg priced "$(jq -r '.updated // "-"' "$PLUGIN_ROOT/scripts/prices.json")" '
         def tot: (.input_tokens // 0) + (.output_tokens // 0) + (.cache_creation_tokens // 0) + (.tokens // 0);
         def splitless: (.tokens != null and .input_tokens == null);
         def r2: . * 100 | round / 100;
         [.[] | select($run == "" or (.run | tostring) == $run)] as $e
+        | [$e[] | select(.agent != "orchestrator")] as $counted
         | ([$e[] | select(.cost_usd != null)] | length > 0) as $hascost
         | if ($e | length) == 0 then "no runs recorded"
           else
@@ -338,17 +341,21 @@ cmd_ledger() {
                 + (if $hascost then [([$g[].cost_usd // 0] | add | r2)] else [] end)
                 + [([$g[].duration_ms // 0] | add / 60000 | . * 10 | round / 10)]) | @tsv),
             (((if $by == "session" then ["TOTAL","-"] else ["TOTAL"] end)
-                + ["-", ($e | length), ([$e[] | select(.escalated)] | length),
-                   ([$e[].input_tokens // 0] | add), ([$e[].output_tokens // 0] | add), ([$e[].cache_creation_tokens // 0] | add),
-                   ([$e[] | tot] | add), ([$e[].cache_read_tokens // 0] | add)]
-                + (if $hascost then [([$e[].cost_usd // 0] | add | r2)] else [] end) + ["-"]) | @tsv),
+                + ["-", ($counted | length), ([$counted[] | select(.escalated)] | length),
+                   ([$counted[].input_tokens // 0] | add // 0), ([$counted[].output_tokens // 0] | add // 0), ([$counted[].cache_creation_tokens // 0] | add // 0),
+                   ([$counted[] | tot] | add // 0), ([$counted[].cache_read_tokens // 0] | add // 0)]
+                + (if $hascost then [([$counted[].cost_usd // 0] | add // 0 | r2)] else [] end) + ["-"]) | @tsv),
+            (if any($e[]; .cost_estimated) then "NOTE: cost is estimated from scripts/prices.json (\($priced)) and config.pricing" else empty end),
+            ([$e[] | select(.source == "transcript" and .cost_usd == null) | .model] | unique
+              | if length > 0 then "NOTE: no price for: \(join(", ")) (tokens are counted, cost is not)" else empty end),
+            (if any($e[]; .agent == "orchestrator") then "NOTE: orchestrator is the main session since the run began (it may include other chat); it is not counted in TOTAL or any budget" else empty end),
             (if any($e[]; splitless)
              then "NOTE: * in-session runs report a total only (no in/out/cache split). TOTAL = in + out + cache_new; CACHE_READ is not counted"
              else "NOTE: TOTAL = in + out + cache_new; CACHE_READ is not counted" end)
           end' "$LEDGER")"
       printf '%s\n' "$tbl" | grep -v '^NOTE: ' | column -t -s "$(printf '\t')"
       printf '%s\n' "$tbl" | sed -n 's/^NOTE: //p' ;;
-    *) die "usage: ledger add|total|report [--all] [--by role|session]" ;;
+    *) die "usage: ledger add|collect|total|report [--all] [--by role|session]" ;;
   esac
 }
 
