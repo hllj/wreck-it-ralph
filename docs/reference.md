@@ -104,6 +104,10 @@ begin gate ─▶ coder (fresh) ─▶ verify gate ─▶ tester (fresh) ─▶ 
    └─ picks the next READY feature: not passing, not waiting on a human, all depends_on passing, by priority
 ```
 
+In `/run`, the orchestrator drives this with one command, `.harness/step.sh next`: it notes the last step, begins and ends sessions, runs shell steps itself and prints either the next agent to launch (with its task) or why the run stops. The headless runner uses the individual gate commands.
+
+**What each built-in agent loads.** The coder, tester, initializer and curator list their tools in their definitions: shell and file tools, plus for coder and initializer `WebFetch` and `WebSearch`, and for coder, tester and initializer the tools of an MCP server named `playwright`. They get no skills, no other MCP servers and no sub-agents, which keeps their starting context small. If an agent needs more, copy its definition to `.harness/agents/<role>.md` (and remove its `tools:` line if you like): the harness then runs that copy with every tool. In headless runs the same four roles also get `--tools`, `--disable-slash-commands` and, when the harness MCP file is used, `--strict-mcp-config`, if the installed CLI has those flags. `doctor` warns when a `web` project has no `playwright` server for `/run`.
+
 | Piece | Role |
 |---|---|
 | **initializer** (`agents/initializer.md`) | Runs once. Writes `feature_list.json` (all `todo`), `init.sh`, `progress.md`. Implements nothing. |
@@ -175,7 +179,10 @@ Every agent run is recorded in `.harness/ledger.jsonl`, which is git-ignored.
 - **Headless mode** reads cost, tokens, duration and turns from `claude -p --output-format json`.
   - The raw JSON is kept as `NNN-<agent>.json` next to the readable `.log`.
   - When the installed CLI supports `--max-budget-usd`, each call is also capped at the budget left for the run.
-- **Interactive mode** has the orchestrator record the token count and duration that the Agent tool reports. There is no dollar cost there, so use `max_tokens` and `max_wall_minutes` to cap interactive runs. Usage is reported in **tokens**, not dollars: `TOTAL = input + output + cache creation`; cache reads are shown separately (`CACHE_READ`) and are not counted. Cost appears only where the CLI reports it. `.harness/step.sh ledger report [--all] [--by session]` prints the table; in-session runs report a total only, so their row is marked `*`. Token budgets (`max_tokens`) are checked between agents, never in the middle of one call; only the dollar cap can also limit a single call.
+- **Interactive mode** is recorded by code, not by the orchestrator: the plugin's `SubagentStop` hook notes each agent's transcript in `.harness/usage-queue.jsonl`, and the gates read it later (`.harness/step.sh ledger collect` runs inside `begin`, `end`, `next`, `budget` and `ledger`). One line per agent: input, output, cache creation (with its 1-hour part), cache read, model and duration. Only numbers, model names and timestamps are read, never conversation text. A `WARN=no usage recorded for step ...` line means the hook did not fire.
+- **Cost in interactive mode is an estimate** from the list prices in `scripts/prices.json` (override per model with `config.pricing.<model>`; same keys, USD per million tokens). `budget.max_cost_usd` applies to it, so a cap now stops an interactive run too. A model without a price is counted in tokens only. The estimate is not your bill, in particular on a subscription.
+- **`orchestrator` row:** the main session since the run began. It may include other chat and is never counted in totals or budgets.
+- **Tokens:** `TOTAL = input + output + cache creation`; cache reads are shown separately (`CACHE_READ`) and `max_tokens` does not count them (use `max_cost_usd` to include them). `.harness/step.sh ledger report [--all] [--by session]` prints the table; rows added by hand with a total only are marked `*`. Caps are checked between agents, never in the middle of one call; only the headless dollar cap can also limit a single call.
 
 **How the caps work:**
 - Budgets apply **per run**. Each `run --new-run` starts a fresh budget, so raising a cap or starting again continues the work.
@@ -306,7 +313,8 @@ Interactive runs stay sequential, because subagents cannot be pinned to a worktr
 
 ### Memory
 
-- **`learnings.md`** is short and curated, and every agent reads it before `progress.md`. The curator rewrites it every 10 sessions.
+- **`learnings.md`** is short and curated, and every agent reads it before the progress log. The curator rewrites it every 10 sessions.
+- **Bounded reads.** The coder and tester read `.harness/step.sh progress <ID>`: the three newest entries and up to two earlier ones about the feature, at most 8192 bytes.
 - **`progress.md` rotation.** Over `progress_max_kb` (default 64), the gate moves older entries to `progress/archive-NNN.md`, split at an entry heading, and keeps the newest ~150 lines.
 - **`attempts[]`** on each feature keeps the failure history that both of these draw on.
 
@@ -492,7 +500,7 @@ The bundled `loop-design` skill teaches Claude how to set up and tune a loop: ve
 ```
 
 - **Where pipeline agents are looked up:** `.harness/agents/`, then the plugin's `agents/`, then `templates/agents/`.
-- **`every`:** run the agent every N sessions.
+- **`every`:** run the step once N sessions have passed since it last succeeded (`note <step> ok`), so a missed run is caught up in the next session.
 - **`when`:** `always`, `claimed` or `failing`. The verify gate runs before the first `claimed` step.
 - **No tester:** if the pipeline has no `tester`, claims that pass the verify gate are accepted as passes.
 - **`tester`:** `read_only` (default true) turns on the product-tree guard, `allow_paths` lists paths it ignores. **`calibration`:** `enabled` (default true) runs the known-answer cases at the start of a run, `max_false_positive_rate` is the limit for `calibrate.sh report --check`.

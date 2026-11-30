@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Usage is recorded by code in `/run`.** A `SubagentStop` hook queues each agent's transcript and the gates read it: all token kinds, model and an estimated cost (`scripts/prices.json`, `config.pricing`). `budget.max_cost_usd` now applies to `/run`. The main session is shown as `orchestrator` and counted nowhere. `/run` no longer records the ledger itself.
+- **Built-in agents load only the tools they need.** Coder, tester, initializer and curator list their tools: no skills, no MCP server other than `playwright`. Copy an agent to `.harness/agents/` to give it everything. Headless runs also pass `--tools`, `--disable-slash-commands` and, with the harness MCP file, `--strict-mcp-config`. `doctor` warns about a `web` project without a `playwright` server.
+- **`step.sh progress <ID>`** gives agents a bounded excerpt of `progress.md`; coder and tester use it.
+- **`every: N`** now counts from the step's last success, so a missed curator run is caught up. A tester's FAIL verdict is explicitly a finished step.
+- **`step.sh next`** drives `/run` with one command per step.
+- Parallel coders are recorded with their model.
+- Not tried with real agents: the hook, the tool lists (including `mcp__playwright__*` and a missing server), `next` in a real `/run`, and any saving. Tested with the scripted suite and stub agents only.
+
 ## 0.0.10 (pre-release)
 
 - Tried end to end with real `claude` on a small notes CLI (`/init`, `/add`, then the headless loop with contracts off): both features passed in two sessions for about $1.60, and the four recorded assumptions held in an independent check. One run, interview answers given by a script.

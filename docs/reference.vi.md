@@ -104,6 +104,10 @@ begin gate ─▶ coder (mới) ─▶ verify gate ─▶ tester (mới) ─▶ 
    └─ chọn feature SẴN SÀNG kế tiếp: chưa pass, không chờ người, mọi depends_on đã pass, theo độ ưu tiên
 ```
 
+Ở `/run`, bộ điều phối chạy vòng này bằng một lệnh, `.harness/step.sh next`: ghi note bước trước, mở và đóng session, tự chạy bước shell, rồi in agent kế tiếp cần gọi (kèm task) hoặc lý do dừng. Runner headless vẫn dùng từng lệnh gate.
+
+**Mỗi agent có sẵn nạp gì.** Coder, tester, initializer và curator khai báo tool trong định nghĩa: tool shell và file, thêm `WebFetch` và `WebSearch` cho coder và initializer, và tool của MCP server tên `playwright` cho coder, tester, initializer. Chúng không có skill, MCP server khác hay agent con, nhờ vậy ngữ cảnh ban đầu nhỏ. Cần thêm thì chép định nghĩa vào `.harness/agents/<role>.md` (xóa dòng `tools:` nếu muốn): harness sẽ chạy bản đó với đủ tool. Ở headless, bốn vai này còn nhận `--tools`, `--disable-slash-commands` và, khi dùng file MCP của harness, `--strict-mcp-config`, nếu CLI có các cờ đó. `doctor` cảnh báo khi dự án `web` không có server `playwright` cho `/run`.
+
 | Thành phần | Vai trò |
 |---|---|
 | **initializer** (`agents/initializer.md`) | Chạy một lần. Viết `feature_list.json` (tất cả `todo`), `init.sh`, `progress.md`. Không implement gì. |
@@ -175,7 +179,10 @@ Mọi lần chạy agent được ghi vào `.harness/ledger.jsonl` (bị git ign
 - **Chế độ headless** đọc cost, token, thời lượng và số lượt từ `claude -p --output-format json`.
   - JSON thô được giữ thành `NNN-<agent>.json` cạnh file `.log` dễ đọc.
   - Khi CLI cài đặt hỗ trợ `--max-budget-usd`, mỗi lời gọi còn bị giới hạn bởi phần ngân sách còn lại của run.
-- **Chế độ tương tác** để bộ điều phối ghi số token và thời lượng mà công cụ Agent báo. Ở đó không có cost bằng đô la, nên dùng `max_tokens` và `max_wall_minutes` để giới hạn run tương tác. Mức dùng được báo bằng **token**, không phải đô la: `TOTAL = input + output + cache creation`; cache read hiện riêng (`CACHE_READ`) và không được tính. Cost chỉ xuất hiện khi CLI báo. `.harness/step.sh ledger report [--all] [--by session]` in bảng; các run trong session chỉ báo tổng, nên dòng của chúng được đánh dấu `*`. Ngân sách token (`max_tokens`) được kiểm giữa các agent, không bao giờ giữa một lời gọi; chỉ giới hạn bằng đô la mới có thể chặn cả một lời gọi đơn.
+- **Chế độ tương tác** do code ghi, không phải bộ điều phối: hook `SubagentStop` của plugin ghi đường dẫn transcript của từng agent vào `.harness/usage-queue.jsonl`, gate đọc sau (`.harness/step.sh ledger collect` chạy bên trong `begin`, `end`, `next`, `budget` và `ledger`). Mỗi agent một dòng: input, output, cache creation (kèm phần 1 giờ), cache read, model và thời lượng. Chỉ đọc số, tên model và mốc thời gian, không đọc nội dung hội thoại. Dòng `WARN=no usage recorded for step ...` nghĩa là hook không chạy.
+- **Cost ở chế độ tương tác là ước tính** theo giá niêm yết trong `scripts/prices.json` (ghi đè từng model bằng `config.pricing.<model>`; cùng tên khóa, USD cho một triệu token). `budget.max_cost_usd` áp dụng trên số này, nên cap giờ cũng dừng được run tương tác. Model không có giá chỉ được đếm token. Con số này không phải hóa đơn, nhất là khi dùng gói thuê bao.
+- **Dòng `orchestrator`:** phiên chính từ lúc bắt đầu run. Có thể lẫn chat khác và không bao giờ tính vào tổng hay ngân sách.
+- **Token:** `TOTAL = input + output + cache creation`; cache read hiện riêng (`CACHE_READ`) và `max_tokens` không tính nó (dùng `max_cost_usd` nếu muốn tính). `.harness/step.sh ledger report [--all] [--by session]` in bảng; dòng ghi tay chỉ có tổng được đánh dấu `*`. Cap được kiểm giữa các agent, không bao giờ giữa một lần gọi; chỉ cap đô la ở headless giới hạn được một lần gọi.
 
 **Giới hạn hoạt động thế nào:**
 - Ngân sách áp dụng **theo run**. Mỗi `run --new-run` bắt đầu ngân sách mới, nên nâng giới hạn hoặc chạy lại sẽ tiếp tục công việc.
@@ -308,7 +315,8 @@ Run tương tác vẫn tuần tự, vì subagent không thể ghim đáng tin v�
 
 ### Bộ nhớ
 
-- **`learnings.md`** ngắn và được tuyển chọn, mọi agent đọc nó trước `progress.md`. Curator viết lại nó mỗi 10 session.
+- **`learnings.md`** ngắn và được tuyển chọn, mọi agent đọc nó trước nhật ký tiến độ. Curator viết lại nó mỗi 10 session.
+- **Đọc có giới hạn.** Coder và tester đọc `.harness/step.sh progress <ID>`: ba mục mới nhất và tối đa hai mục cũ hơn nói về feature đó, không quá 8192 byte.
 - **Xoay vòng `progress.md`.** Vượt `progress_max_kb` (mặc định 64), gate chuyển các mục cũ sang `progress/archive-NNN.md`, cắt ở một tiêu đề mục, và giữ khoảng 150 dòng mới nhất.
 - **`attempts[]`** của mỗi feature giữ lịch sử lỗi mà cả hai cái trên dựa vào.
 
@@ -494,7 +502,7 @@ Skill `loop-design` đi kèm dạy Claude cách thiết lập và tinh chỉnh m
 ```
 
 - **Agent của pipeline được tìm ở đâu:** `.harness/agents/`, rồi `agents/` của plugin, rồi `templates/agents/`.
-- **`every`:** chạy agent mỗi N session.
+- **`every`:** chạy bước khi đã qua N session kể từ lần nó thành công gần nhất (`note <step> ok`), nên lần bị lỡ được chạy bù ở session sau.
 - **`when`:** `always`, `claimed` hoặc `failing`. Verify gate chạy trước bước `claimed` đầu tiên.
 - **Không có tester:** nếu pipeline không có `tester`, các claim vượt qua verify gate được chấp nhận là pass.
 - **`tester`:** `read_only` (mặc định true) bật bảo vệ cây sản phẩm, `allow_paths` liệt kê đường dẫn nó bỏ qua. **`calibration`:** `enabled` (mặc định true) chạy các case đáp án biết trước ở đầu một run, `max_false_positive_rate` là ngưỡng cho `calibrate.sh report --check`.

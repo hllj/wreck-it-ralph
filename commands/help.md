@@ -64,7 +64,7 @@ L1 and L2 never commit to your branch. `setup --notify` adds desktop notificatio
 - The loop stops when everything passes, at the session cap, when stuck, when only human-blocked work remains (code 8), or when dependencies can never pass (code 9).
 - Only one loop runs per project.
 
-Config lives in `.harness/config.json`: pipeline, limits, `verify_static`, `escalate_after_failures`, `budget` (`max_cost_usd`, `max_tokens`, `max_wall_minutes`, `max_diff_lines`, `on_large_diff`), `final_verify_command`, `allow_dirty`. Spend per agent run is recorded in `.harness/ledger.jsonl`. Stop codes 10 and 11 mean a budget is used up and a session diff is too large. Details are in README.md.
+Config lives in `.harness/config.json`: pipeline, limits, `verify_static`, `escalate_after_failures`, `budget` (`max_cost_usd`, `max_tokens`, `max_wall_minutes`, `max_diff_lines`, `on_large_diff`), `final_verify_command`, `allow_dirty`. Spend per agent run is recorded automatically in `.harness/ledger.jsonl` (`.harness/step.sh ledger report`); in `/run` the dollar figure is an estimate, and `max_cost_usd` applies to it. Stop codes 10 and 11 mean a budget is used up and a session diff is too large. Details are in README.md.
 
 # Part 2: The in-session Ralph loop
 
