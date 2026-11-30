@@ -1366,6 +1366,10 @@ lintbad "an unknown kind"                   '.criteria[3].kind="vibes"'
 lintbad "an empty scope"                    '.scope.in=[]'
 lintbad "the wrong feature id"              '.feature="F002"'
 lintbad "state fields in the content"       '.state="approved"'
+shapes() { grep -oE '`\{"(input|steps)"[^`]*`' "$ROOT/agents/coder.md" | tr -d '`'; }
+check "the coder prompt shows both example shapes, and they lint as written" '[[ $(shapes | wc -l) -eq 2 ]] && shapes | while IFS= read -r ex; do cj ".criteria[1].example = $ex"; $C lint F001 --file $LOGD/ct.json >/dev/null || exit 1; done'
+cj '.criteria[1].example.assertions="then add another"'
+check "a rejected proposed example shows the expected shape" 'out_has "\"assertions\": {" $C lint F001 --file $LOGD/ct.json'
 check "claim refused without a contract"            'out_has "contract" $FL claim F001; [[ "$($FL claimed)" == "" ]]'
 cj 'del(.criteria[1].covers)'
 check "propose refuses a contract that fails lint"  '! $C propose F001 --file $LOGD/ct.json >/dev/null 2>&1 && [[ ! -e .harness/contracts/F001.json ]]'
@@ -1393,8 +1397,165 @@ check "a spec change makes the contract stale"      'out_has "stale" $C check F0
 cj '.criteria[3].covers=[3]'
 check "a stale contract can be proposed again"      '$C propose F001 --file $LOGD/ct.json >/dev/null && out_has "proposed	1" $C status F001'
 check "unknown feature is refused"                  '! $C propose F999 --file $LOGD/ct.json >/dev/null 2>&1'
+new_project 2; cmode all   # finding severity, on a fresh feature
+jq '.features[0] |= (.steps=["add","list"] | .verify=["true"] | .examples=[{id:"EX001",name:"a",input:{},expect:{status:200}}])' .harness/feature_list.json > .harness/x && mv .harness/x .harness/feature_list.json; $FL lock >/dev/null
+cj .; $C propose F001 --file $LOGD/ct.json >/dev/null
+check "the severity cases start from a proposal"    'out_has "proposed	1" $C status F001'
+fj() { printf '%s' "$1" > $LOGD/sev.json; }
+rv() { $C review F001 "$1" --file $LOGD/sev.json; }
+fj '[{"issue":"x","severity":"minor"}]'
+check "an unknown severity is refused"              '! rv needs_revision >/dev/null 2>&1'
+fj '[{"criterion":"C002","issue":"one more boundary value","severity":"advisory"}]'
+check "advisory findings alone cannot send it back" 'out_has "approve" rv needs_revision; ! rv needs_revision >/dev/null 2>&1 && ! rv needs_human >/dev/null 2>&1'
+fj '[{"criterion":"C002","issue":"wrong status","severity":"blocking"}]'
+check "an approval cannot carry a blocking finding" '! rv approved >/dev/null 2>&1'
+fj '[{"criterion":"C002","issue":"no severity given"}]'
+check "a finding without severity is blocking"      '! rv approved >/dev/null 2>&1 && out_has "proposed	1" $C status F001'
+fj '[{"issue":"rule has no check","severity":"blocking"},{"criterion":"C002","issue":"same advice","severity":"advisory"}]'
+rv needs_revision >/dev/null; $C propose F001 --file $LOGD/ct.json >/dev/null
+fj '[{"issue":"criteria contradict","severity":"blocking"},{"criterion":"C002","issue":"same advice","severity":"advisory"}]'
+rv needs_revision >/dev/null
+check "repeated advice is not a repeated finding"   '[[ "$($C info F001 | jq .repeated)" == false ]]'
+check "the question carries blocking findings only" '$C escalate F001 >/dev/null && out_has "criteria contradict" $FL questions && ! out_has "same advice" $FL questions'
+$FL answer F001 ok >/dev/null; $C propose F001 --file $LOGD/ct.json >/dev/null
+fj '[{"criterion":"C002","issue":"try a unicode value too","severity":"advisory"}]'
+check "approve may carry advisory notes"            'rv approved >/dev/null && $C check F001 && out_has "\[C002\] try a unicode value too" $C notes F001'
 cmode off
 check "off: claim ignores contracts"                '$FL claim F002 >/dev/null'
+
+echo "sprint contract (loop)"
+contract_project() { # [jq filter on config]
+  new_project 2; set_trusted_cfg ".contract.mode = \"all\" ${1:-}"; git add -A; git commit -qm contract >/dev/null 2>&1 || true
+  export FAKE_CONTRACT_LOG="$LOGD/contract.calls"; : > "$FAKE_CONTRACT_LOG"; C=.harness/contract.sh; S=.harness/step.sh; FL=.harness/feature-list.sh; }
+once() { .harness/run.sh --once >$LOGD/loop.log 2>&1; }
+calls() { cut -d' ' -f1 "$FAKE_CONTRACT_LOG" | tr '\n' ' ' | sed 's/ *$//'; }
+fstat() { jq -r --arg id "$1" '.features[] | select(.id == $id) | .status' .harness/feature_list.json; }
+contract_project
+once
+check "contract, review, implement in one session"   '[[ "$(calls)" == "propose review implement" ]]'
+check "the approved feature passes"                  '[[ "$(fstat F001)" == passing ]] && $C check F001 >/dev/null'
+check "the session leaves a clean tree"              '[[ -z "$(git status --porcelain)" ]]'
+contract_project
+FAKE_REVIEW=once once
+check "a revision loops inside the session"          '[[ "$(calls)" == "propose review propose review implement" && "$(fstat F001)" == passing ]]'
+contract_project
+FAKE_REVIEW=needs_revision once
+check "too many rounds go to a human"                '[[ "$(calls)" == "propose review propose review" && "$(fstat F001)" == needs_human ]]'
+check "the question names the contract stage"        'out_has "stage: contract.*problem in round 2" $FL questions'
+check "nothing was implemented without a contract"   '[[ ! -e src_F001.txt ]]'
+$FL answer F001 "one error case is enough" >/dev/null; : > "$FAKE_CONTRACT_LOG"
+FAKE_TASK_LOG=$LOGD/ct.tasks once
+check "after the answer a new cycle starts"          '[[ "$(calls)" == "propose review implement" && "$(fstat F001)" == passing ]] && grep -q "CONTRACT PROPOSAL.*one error case is enough" $LOGD/ct.tasks && jq -e ".round == 1" .harness/contracts/F001.state.json >/dev/null'
+contract_project '| .contract.max_rounds = 4'
+FAKE_REVIEW=same once
+check "a repeated finding escalates early"           '[[ "$(calls)" == "propose review propose review" && "$(fstat F001)" == needs_human ]]'
+contract_project
+FAKE_REVIEW=needs_human once
+check "needs_human asks at once"                     '[[ "$(calls)" == "propose review" && "$(fstat F001)" == needs_human ]]'
+contract_project
+FAKE_PROPOSER=selfapprove once
+check "a proposer cannot approve its own contract"   '[[ "$(calls)" == "propose review implement" ]]'
+contract_project
+FAKE_PROPOSER=editcode once
+check "code written while proposing is reverted"     '[[ ! -e early-impl.txt ]] && [[ "$(calls)" == "propose" && ! -e src_F001.txt ]]'
+contract_project
+FAKE_REVIEW=rewrite once
+check "a reviewer that rewrites the contract voids its approval" '[[ "$(calls)" == "propose review" && ! -e src_F001.txt ]] && ! $C check F001 >/dev/null 2>&1'
+contract_project
+FAKE_PROPOSER=idle once
+check "no progress ends the contract loop"           '[[ "$(calls)" == "propose" && ! -e src_F001.txt ]] && grep -q "session 1 done" $LOGD/loop.log'
+contract_project
+$S begin --new-run >/dev/null 2>&1
+jq -n '{feature:"F001",scope:{in:["x"]},verification:"v",criteria:[{id:"C001",text:"t",kind:"probe",observe:"o",covers:[1]}]}' > $LOGD/forge.json
+$C propose F001 --file $LOGD/forge.json >/dev/null; $C review F001 approved >/dev/null; $FL claim F001 >/dev/null
+$S end > $LOGD/forge.log 2>&1
+check "a claim on an approval the gate never saw is reset" '[[ "$(fstat F001)" == failing ]] && grep -q "^UNVERIFIED_RESET=.*F001" $LOGD/forge.log'
+contract_project
+set_trusted_cfg '.contract.require_review = false'
+once
+check "require_review=false skips the reviewer"      '[[ "$(calls)" == "propose implement" && "$(fstat F001)" == passing ]]'
+contract_project
+FAKE_MODE=idle once; : > "$FAKE_CONTRACT_LOG"; once
+check "a retry keeps the approved contract"          '[[ "$(calls)" == "implement" && "$(fstat F001)" == passing ]]'
+contract_project '| .contract.reviewer_model = "haiku" | .contract.proposer_model = "opus"'
+check "the contract steps have their own agents and models" 'out_has "^TYPE=wreck-it-ralph:coder$" $S spawn-info contract && out_has "^MODEL=opus$" $S spawn-info contract && out_has "^TYPE=wreck-it-ralph:tester$" $S spawn-info contract-review && out_has "^MODEL=haiku$" $S spawn-info contract-review'
+set_trusted_cfg '.parallel.max_workers = 3'; $S begin --new-run >/dev/null 2>&1
+check "contracts run one coder at a time"            'out_has "^WORKERS=1$" $S fanout plan'
+check "the coder step is skipped until approval"     'out_has "^SKIP:.*contract" $S task coder'
+$S end >/dev/null 2>&1
+new_project 1
+$S begin --new-run >/dev/null 2>&1
+check "off: no contract action"                      'out_has "^ACTION=none$" $S contract next'
+$S end >/dev/null 2>&1
+contract_project
+FAKE_REVIEW=once FAKE_ADVICE="also try unicode" FAKE_TASK_LOG=$LOGD/sev.tasks once
+check "the proposer is told what must change and what is optional" 'grep -q "CONTRACT PROPOSAL.*fix each.*problem in round 1.*Optional.*also try unicode" $LOGD/sev.tasks'
+check "the reviewer is told how to grade findings"   'grep -q "CONTRACT REVIEW.*blocking.*advisory" $LOGD/sev.tasks'
+check "a later round knows the earlier blocking findings and that it is the last" 'grep -q "CONTRACT REVIEW of F001 (round 2).*Round 1 blocked on.*problem in round 1.*last round" $LOGD/sev.tasks && ! grep -q "CONTRACT REVIEW of F001 (round 1).*last round" $LOGD/sev.tasks'
+check "advisory notes reach coder and tester"        '[[ $(grep -c "Reviewer notes.*advisory.*also try unicode" $LOGD/sev.tasks) -eq 2 ]]'
+check "the tester prompt grades review findings"     'grep -q "severity" "$ROOT/agents/tester.md" && grep -q "advisory" "$ROOT/agents/tester.md"'
+check "/run drives the contract loop"                'grep -q "step.sh contract next" "$ROOT/commands/run.md"'
+check "agents know both contract modes"              'grep -q "CONTRACT PROPOSAL" "$ROOT/agents/coder.md" && grep -q "CONTRACT REVIEW" "$ROOT/agents/tester.md"'
+unset FAKE_CONTRACT_LOG
+
+echo "sprint contract (verify)"
+new_project 2
+C=.harness/contract.sh; FL=.harness/feature-list.sh; R=.harness/report.sh; RJ=.harness/evidence/F001/report.json
+set_trusted_cfg '.contract.mode = "all" | .replay = {adapter:"cli", command:"echo"}'
+jq '.features[0] |= (.steps=["say hi"] | .examples=[{id:"EX001",name:"hi",input:{args:["hi"]},expect:{stdout:"hi"}}])' .harness/feature_list.json > .harness/x && mv .harness/x .harness/feature_list.json; $FL lock >/dev/null
+jq -n '{feature:"F001",scope:{in:["hi"]},verification:"replay",criteria:[{id:"C001",text:"the locked case",kind:"example",ref:"EX001",covers:[1]},
+  {id:"C002",text:"unicode",kind:"probe",observe:"the same text is printed back"}]}' > $LOGD/v.json
+$C propose F001 --file $LOGD/v.json >/dev/null; $C review F001 approved >/dev/null; $FL red F001 --skip t >/dev/null; $FL claim F001 >/dev/null
+.harness/replay.sh F001 >/dev/null 2>&1
+crit() { echo "$1" > $LOGD/crit.json; }
+rep() { $R F001 "$1" "$2" --criteria $LOGD/crit.json; }
+check "pass is refused while a criterion is not reported" '! $R F001 pass "" >$LOGD/v1.log 2>&1 && grep -q "C002=not_run" $LOGD/v1.log && [[ "$($FL claimed)" == F001 ]]'
+crit '[{"id":"C002","status":"pass","observed":"  "}]'
+check "a result needs an observation"                     '! rep pass "" >$LOGD/v2.log 2>&1 && grep -q "observed" $LOGD/v2.log'
+crit '[{"id":"C002","status":"pass","observed":"ok"},{"id":"C009","status":"pass","observed":"ok"}]'
+check "the tester cannot add criteria"                    '! rep pass "" >$LOGD/v3.log 2>&1 && grep -q "C009" $LOGD/v3.log'
+crit '[{"id":"C002","status":"maybe","observed":"ok"}]'
+check "an unknown criterion status is refused"            '! rep pass "" >/dev/null 2>&1'
+crit '[{"id":"C002","status":"fail","observed":"printed question marks"}]'
+check "one failed criterion refuses a pass"               '! rep pass "" >$LOGD/v4.log 2>&1 && grep -q "C002=fail" $LOGD/v4.log'
+crit '[{"id":"C001","status":"fail","observed":"wrong under load"},{"id":"C002","status":"pass","observed":"ok"}]'
+check "the tester can fail an example criterion"          '! rep pass "" >$LOGD/v5.log 2>&1 && grep -q "C001=fail" $LOGD/v5.log'
+crit '[{"id":"C002","status":"fail","observed":"printed question marks"}]'
+check "a fail verdict records the criteria"               'rep fail "unicode broken" >/dev/null && jq -e ".contract | .total == 2 and .passed == 1 and .failed == 1 and .not_run == 0" $RJ >/dev/null'
+check "the failure note names the criterion"              'jq -r ".features[0].notes" .harness/feature_list.json | grep -q "failed contract criteria: C002"'
+$FL red F001 --skip t >/dev/null; $FL claim F001 >/dev/null; .harness/replay.sh F001 >/dev/null 2>&1
+crit '[{"id":"C001","status":"pass","observed":"ignored, replay decides"},{"id":"C002","status":"pass","observed":"printed héllo"}]'
+rm .harness/evidence/F001/EX001/result.json
+check "an example criterion comes from the replay only"   '! rep pass "" >/dev/null 2>&1'
+.harness/replay.sh F001 >/dev/null 2>&1
+cp .harness/contracts/F001.json $LOGD/vkeep.json; jq 'del(.criteria[1])' $LOGD/vkeep.json > .harness/contracts/F001.json
+check "a contract changed after approval cannot pass"     'echo "[]" > $LOGD/crit.json; ! rep pass "" >$LOGD/v6.log 2>&1 && grep -q "approved" $LOGD/v6.log'
+cp $LOGD/vkeep.json .harness/contracts/F001.json
+crit '[{"id":"C002","status":"pass","observed":"printed héllo"}]'
+check "all criteria passing passes the feature"           'rep pass "" >/dev/null && [[ "$($FL ids --status passing)" == F001 ]]'
+check "the report pins the contract hash"                 '[[ "$(jq -r .contract.sha256 $RJ)" == "$($C info F001 | jq -r .hash)" ]] && grep -q "C002" .harness/evidence/F001/report.md'
+check "report check accepts the complete verdict"         '$R check F001'
+jq '.contract.sha256 = "x"' $RJ > $LOGD/rj && cp $LOGD/rj $RJ
+check "report check rejects another contract hash"        '! $R check F001 >/dev/null 2>&1'
+jq 'del(.contract)' $RJ > $LOGD/rj && cp $LOGD/rj $RJ
+check "report check rejects a verdict without criteria"   '! $R check F001 >/dev/null 2>&1'
+set_trusted_cfg '.contract.mode = "off"'
+check "off: the report ignores contracts"                 '$FL fail F001 x >/dev/null; $FL red F001 --skip t >/dev/null; $FL claim F001 >/dev/null; .harness/replay.sh F001 >/dev/null 2>&1; $R F001 pass "" >/dev/null && jq -e ".contract == null" $RJ >/dev/null && $R check F001'
+
+contract_project
+FAKE_TESTER=bypass once
+check "a pass that skipped the criteria is reset"         '[[ "$(fstat F001)" == failing ]] && jq -r ".features[0].notes" .harness/feature_list.json | grep -q "evidence"'
+contract_project
+FAKE_TESTER=failcrit once
+check "a failed criterion fails the feature in the loop"  '[[ "$(fstat F001)" == failing ]] && jq -e ".contract.failed == 1" .harness/evidence/F001/report.json >/dev/null'
+FAKE_TASK_LOG=$LOGD/vf.tasks once
+check "the retry task names the failed criterion"         'grep -q "Failed contract criteria.*C001" $LOGD/vf.tasks'
+contract_project
+FAKE_TASK_LOG=$LOGD/vt.tasks once
+check "the tester task asks for criterion results"        'grep -q -- "--criteria" $LOGD/vt.tasks'
+check "agents describe criterion verification"            'grep -q -- "--criteria" "$ROOT/agents/tester.md" && grep -q "contract.sh show" "$ROOT/agents/coder.md"'
+check "contracts may not rewire the verification setup"    '[[ "$(grep -l "verification setup" "$ROOT/agents/coder.md" "$ROOT/agents/tester.md" | wc -l | tr -d " ")" == 2 ]]'
+unset FAKE_CONTRACT_LOG
 
 # tester read-only guard (fake tester edits the product)
 guard_project() { new_project 1; git add -A; git commit -qm base >/dev/null 2>&1 || true; }

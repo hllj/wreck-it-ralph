@@ -9,6 +9,7 @@
 #   begin [--new-run] [--max-sessions N] [--owner-pid PID] [--rollout L1|L2|L3]
 #         Decide whether to start another session. Prints KEY=VALUE lines:
 #         DECISION=continue|done|stop  SESSION=n  TARGET=<feature id>  STATS=...  REASON=...  CODE=<exit code>
+#   contract next                judge the last sprint contract step and say what runs next: ACTION=none|propose|review|done|escalated|blocked
 #   plan                         list pipeline steps: name<TAB>blocking<TAB>every<TAB>when
 #   task <name>                  print the task message for the step, or "SKIP: <why>"
 #   agent-info <role>            MODEL=, PERMISSION_MODE=, READ_ONLY= for a role launched outside the pipeline (planner, initializer)
@@ -89,7 +90,12 @@ safe_commit() { # message; never swallows a failure
 # Pipeline steps: {"agent": "coder"} (classic) or {"name": "review", "use": "agent:plugin:agent" | "agent:name" |
 # "skill:name" | "command:/plugin:cmd args" | "cmd:shell", "optional": true}. A step's name is its handle.
 STEPNAME='def stepname: .name // .agent // ((.use // "step") | sub("^[a-z]+:\\s*/?"; "") | gsub("[^A-Za-z0-9_-]+"; "-") | .[0:40]);'
-step_entry() { jq -c --arg a "$1" "$STEPNAME"' [.pipeline[]? | select(stepname == $a)] | .[0] // {}' "$CFG"; }
+step_entry() { # the two sprint-contract steps exist without a pipeline entry
+  jq -c --arg a "$1" "$STEPNAME"' . as $c | [.pipeline[]? | select(stepname == $a)] | .[0] //
+    (if $a == "contract" then {name: $a, use: "agent:coder", model: ($c.contract.proposer_model // "")}
+     elif $a == "contract-review" then {name: $a, use: "agent:tester", model: ($c.contract.reviewer_model // "")}
+     else {} end)' "$CFG"
+}
 # Per-role settings (config "agents": {"<role>": {"model": "...", "permission_mode": "..."}}).
 # Precedence for the model: pipeline step "model" > agents.<role>.model > top-level "model" > session default.
 # The planner ALWAYS runs in plan mode (read-only, it returns a proposal payload and the orchestrator files it):
@@ -409,7 +415,7 @@ tester_guard_on() { [[ "$(cfg '.tester.read_only | if . == null then true else .
 GUARD_FILES=""; GUARD_STRAY=""
 # Compare the product tree with the tester's start snapshot. Puts every change back. Sets GUARD_FILES (tracked
 # source changed: the tester's evidence is void) and GUARD_STRAY (new untracked files only: probe leftovers, removed).
-tester_guard() {
+tester_guard() { # [commit message when changes are reverted]
   local before after line st path
   before="$(st_get tester_tree)"; [[ -n "$before" ]] || return 0
   st_set_s tester_tree ""
@@ -425,7 +431,9 @@ tester_guard() {
     fi
   done < <(git -c core.quotepath=off diff-tree -r --name-status "$before" "$after")
   GUARD_FILES="${GUARD_FILES# }"; GUARD_STRAY="${GUARD_STRAY# }"
-  [[ -n "$GUARD_FILES" ]] && safe_commit "harness: reverted the tester's edits to product source (the tester is read-only)" || true
+  local msg="${1-}"
+  [[ -n "$msg" ]] || msg="harness: reverted the tester's edits to product source (the tester is read-only)"
+  [[ -n "$GUARD_FILES" ]] && safe_commit "$msg" || true
   return 0
 }
 
@@ -455,6 +463,121 @@ goal_guard() {
       || echo "harness: WARNING could not commit the restored GOAL.md" >&2
   fi
   return 0
+}
+
+# ---------- sprint contract loop ----------
+# Before the coder implements, a proposer writes a contract and an independent reviewer judges it, in the same
+# session, until it is approved, needs a human, or stops making progress. The gate owns the transitions:
+# only an approval it saw happen in a review step counts, and neither step may change the product.
+CONTRACT="$PLUGIN_ROOT/scripts/contract.sh"
+GATE_CONTRACTS="$HARNESS_DIR/.contracts_gate.json"
+contract_on() { [[ "$(cfg '.contract.mode // "off"')" != off ]]; }
+contract_required() { # id
+  local rc=0; "$CONTRACT" required "$1" || rc=$?
+  [[ $rc -le 1 ]] || die "cannot tell whether $1 needs a sprint contract (fix contract in $CFG)"
+  return $rc
+}
+contract_open() { jq -e --arg id "$1" '.features[] | select(.id == $id) | .dropped != true and ((.status // "todo") | IN("todo", "failing"))' "$HARNESS_DIR/feature_list.json" >/dev/null 2>&1; }
+gate_record() { # id content-hash
+  local tmp="$GATE_CONTRACTS.tmp.$$"
+  [[ -f "$GATE_CONTRACTS" ]] || echo '{}' > "$GATE_CONTRACTS"
+  jq --arg id "$1" --arg h "$2" '.[$id] = $h' "$GATE_CONTRACTS" > "$tmp" && mv "$tmp" "$GATE_CONTRACTS"
+}
+gate_approved() { # id: approved, unchanged, not stale, and the gate saw the approval
+  "$CONTRACT" check "$1" >/dev/null 2>&1 || return 1
+  [[ "$(jq -r --arg id "$1" '.[$id] // ""' "$GATE_CONTRACTS" 2>/dev/null)" == "$("$CONTRACT" info "$1" | jq -r .hash)" ]]
+}
+contract_block() { st_set contract_blocked true; echo "harness: WARNING sprint contract of $1: $2" >&2; }
+contract_settle() { # judge what the last contract step did
+  local step id before info state start_hash edited=0
+  step="$(st_get contract_step)"; [[ -n "$step" ]] || return 0
+  id="$(st_get target)"; before="$(st_get contract_before)"; st_set_s contract_step ""
+  st_set_s tester_tree "$(st_get contract_tree)"; st_set_s contract_tree ""
+  GUARD_FILES=""; GUARD_STRAY=""
+  tester_guard "harness: reverted product edits made by a sprint contract step (no code before an approved contract)"
+  [[ -n "$GUARD_FILES$GUARD_STRAY" ]] && edited=1
+  GUARD_FILES=""; GUARD_STRAY=""
+  info="$("$CONTRACT" info "$id")"; state="$(jq -r .state <<<"$info")"
+  if [[ "$step" == contract ]]; then
+    if [[ "$state" == approved ]]; then "$CONTRACT" void "$id" "the proposer cannot approve its own contract"; info="$("$CONTRACT" info "$id")"; fi
+    if [[ $edited -eq 1 ]]; then contract_block "$id" "the proposer changed the product; reverted"
+    elif [[ "$(jq -r '"\(.state)|\(.round)|\(.hash)|\(.stale)|\(.escalated)"' <<<"$info")" == "$before" ]]; then contract_block "$id" "the proposer did not propose a contract"; fi
+  else
+    start_hash="$(cut -d'|' -f3 <<<"$before")"
+    if [[ $edited -eq 1 || "$(jq -r .hash <<<"$info")" != "$start_hash" ]]; then
+      [[ -n "$state" ]] && "$CONTRACT" void "$id" "the reviewer changed the contract or the product"
+      contract_block "$id" "the reviewer changed the contract or the product; its verdict is void"
+    elif [[ "$state" == approved ]]; then gate_record "$id" "$start_hash"
+    elif [[ "$state" == proposed ]]; then contract_block "$id" "the reviewer recorded no verdict"
+    fi
+  fi
+}
+contract_act() { # action step id: remember what is about to run
+  st_set_s contract_step "$2"
+  st_set_s contract_before "$("$CONTRACT" info "$3" | jq -r '"\(.state)|\(.round)|\(.hash)|\(.stale)|\(.escalated)"')"
+  st_set_s contract_tree "$(product_tree 2>/dev/null || true)"
+  emit ACTION "$1"; emit STEP "$2"; emit TARGET "$3"
+}
+cmd_contract() {
+  [[ "${1:-}" == next ]] || die "usage: contract next"
+  local id info state max
+  [[ "$(st_get in_session)" == true ]] || die "contract next needs a session (run begin first)"
+  contract_settle
+  if [[ "$(st_get contract_blocked)" == true ]]; then emit ACTION blocked; return 0; fi
+  id="$(st_get target)"
+  if ! contract_on || [[ -z "$id" || "$id" == none ]] || ! contract_open "$id" || ! contract_required "$id"; then emit ACTION none; return 0; fi
+  max="$(cfg '.contract.max_rounds // 2')"; [[ "$max" =~ ^[0-9]+$ && "$max" -gt 0 ]] || die "contract.max_rounds must be a positive number"
+  info="$("$CONTRACT" info "$id")"; state="$(jq -r .state <<<"$info")"
+  if [[ "$state" == approved && "$(jq -r .stale <<<"$info")" == false ]]; then
+    if gate_approved "$id"; then emit ACTION "done"; emit TARGET "$id"; return 0; fi
+    "$CONTRACT" void "$id" "no review step approved this content"; info="$("$CONTRACT" info "$id")"; state=proposed
+  fi
+  if [[ -z "$state" || "$(jq -r .stale <<<"$info")" == true ]]; then contract_act propose contract "$id"; return 0; fi
+  if [[ "$state" == proposed ]]; then
+    if [[ "$(cfg '.contract.require_review | if . == null then true else . end')" != true ]]; then
+      "$CONTRACT" review "$id" approved >/dev/null; gate_record "$id" "$("$CONTRACT" info "$id" | jq -r .hash)"
+      emit ACTION "done"; emit TARGET "$id"; return 0
+    fi
+    contract_act review contract-review "$id"; return 0
+  fi
+  # needs_revision or needs_human
+  if [[ "$(jq -r .escalated <<<"$info")" == true ]]; then contract_act propose contract "$id"; return 0; fi
+  if [[ "$state" == needs_human || "$(jq -r .repeated <<<"$info")" == true || "$(jq -r .round <<<"$info")" -ge "$max" ]]; then
+    "$CONTRACT" escalate "$id" >/dev/null; emit ACTION escalated; emit TARGET "$id"; return 0
+  fi
+  contract_act propose contract "$id"
+}
+contract_task() { # step id -> the task text of a contract step
+  local step="$1" id="$2" round findings=""
+  round="$("$CONTRACT" status "$id" | cut -f3)"
+  if [[ "$step" == contract ]]; then
+    [[ -f "$HARNESS_DIR/contracts/$id.review-$round.json" ]] \
+      && findings="$(jq -r 'def list(f): [.findings[] | select(f) | "[\(.criterion // "-")] \(.issue)"] | join("; ");
+          select(.verdict != "approved")
+          | "The last review (round \(.round)) asked for changes, fix each: " + list((.severity // "blocking") == "blocking")
+            + (list(.severity == "advisory") as $a | if $a == "" then "" else ". Optional (advisory, take only the cheap ones): " + $a end)' "$HARNESS_DIR/contracts/$id.review-$round.json")"
+    printf '%s' "Mode: CONTRACT PROPOSAL for $id. Do NOT implement anything and do not change any file outside .harness/. Write the sprint contract to .harness/tmp/contract-$id.json and submit it with .harness/contract.sh propose $id --file .harness/tmp/contract-$id.json (fix what it reports until it is accepted). $(feature_context "$id") $findings"
+  else
+    local history="" last="" prev="$HARNESS_DIR/contracts/$id.review-$((round - 1)).json"
+    if [[ $round -ge 2 && -f "$prev" ]]; then
+      history="$(jq -r '"Round \(.round) blocked on: " + ([.findings[] | select((.severity // "blocking") == "blocking") | "[\(.criterion // "-")] \(.issue)"] | join("; "))
+          + ". Block now only if one of these is still not fixed, the revision broke something, or a correct implementation would fail the contract (or a wrong one be required); anything you could have raised earlier is advisory."' "$prev")"
+    fi
+    [[ "$round" -ge "$(cfg '.contract.max_rounds // 2')" ]] && last=" This is the last round: a needs_revision now stops the feature until a human answers."
+    printf '%s' "Mode: CONTRACT REVIEW of $id (round $round). Do not change the contract or any file outside .harness/. Read .harness/feature-list.sh show $id, .harness/contract.sh show $id and .harness/GOAL.md if present; judge the contract against the spec only. Record one verdict: .harness/contract.sh review $id approved, or .harness/contract.sh review $id needs_revision|needs_human --file <findings.json> with [{\"criterion\": \"C001\", \"issue\": \"...\", \"severity\": \"blocking|advisory\"}]. Only blocking findings justify needs_revision or needs_human; when every open point is advisory, approve and pass them with --file. $history$last $(jq -r --arg id "$id" '.features[] | select(.id == $id) | if (.answer // "") != "" then "Human answer for \(.id): \(.answer)." else "" end' "$HARNESS_DIR/feature_list.json")"
+  fi
+}
+contract_enforce() { # a feature claimed this session needs a contract the gate saw approved
+  local id
+  contract_on || return 0
+  for id in $(jq -r -n --argjson before "$(st_get_json contract_claimed_before)" --argjson now "$(ids_json claimed)" --argjson passed "$(ids_json passing)" \
+      --argjson pb "$(st_get_json pass_ids_before)" '(($now + ($passed - $pb)) - $before) | .[]'); do
+    contract_required "$id" || continue
+    gate_approved "$id" && continue
+    "$FL" fail "$id" "claimed without a sprint contract approved by the review step; reset" >/dev/null
+    echo "harness: WARNING $id was claimed without an approved sprint contract; reset to failing" >&2
+    st_set contract_unauth "$(st_get_json contract_unauth | jq -c --arg id "$id" '. + [$id]')"
+  done
 }
 
 cmd_begin() {
@@ -583,6 +706,8 @@ cmd_begin() {
   if [[ -f "$HARNESS_DIR/calibration/cases.json" ]]; then cp "$HARNESS_DIR/calibration/cases.json" "$HARNESS_DIR/.calibration_cases.snapshot"; else rm -f "$HARNESS_DIR/.calibration_cases.snapshot"; fi
   st_set_s target "$target"
   goal_snapshot
+  st_set_s contract_step ""; st_set_s contract_tree ""; st_set contract_blocked false; st_set contract_unauth '[]'
+  st_set contract_claimed_before "$(ids_json claimed)"
   # Snapshot the spec lock and proposals: an approval made during the session is undone at `end`.
   if [[ -f "$LIST_LOCK" ]]; then cp "$LIST_LOCK" "$SNAP_LOCK"; else rm -f "$SNAP_LOCK"; fi
   if [[ -f "$PROPS" ]]; then cp "$PROPS" "$SNAP_PROPS"; else rm -f "$SNAP_PROPS"; fi
@@ -599,6 +724,7 @@ cmd_plan() { jq -r "$STEPNAME"' .pipeline[] | [stepname, (if has("blocking") the
 # tester (or any step with when=claimed), and at `end` when no such step ran.
 cmd_verify() {
   local n; n="$(st_get session)"
+  contract_enforce
   [[ "$(st_get verify_done)" == "1" ]] && return 0
   st_set verify_done 1
   local static id cmd failed ran log failed_ids=""
@@ -633,6 +759,8 @@ feature_context() { # id -> extra task text for a retry: last failure, human ans
     "$HARNESS_DIR/feature_list.json"
   local rj="$HARNESS_DIR/evidence/$1/report.json"
   if [[ -f "$rj" ]]; then
+    jq -r 'select(.status == "failed" and ((.contract.failed // 0) > 0))
+      | "Failed contract criteria (fix each): " + ([.contract.criteria[] | select(.status == "fail") | "[\(.id)] \(.text | .[0:120]): observed \(.observed | .[0:160])"] | .[0:5] | join(" | "))' "$rj" 2>/dev/null || true
     jq -r 'select(.status == "failed" and ((.findings // []) | length) > 0)
       | "Tester findings (fix each; they are observed, not guesses): " + ([.findings[0:5][] | "[\(.severity // "?")/\(.kind // "?")\(if .criterion then " " + (.criterion | tostring) else "" end)] input \(.input | tojson | .[0:120]) expected \(.expected | tojson | .[0:120]) observed \(.observed | tojson | .[0:120])"] | join(" | "))' "$rj" 2>/dev/null || true
   fi
@@ -644,6 +772,17 @@ cmd_task() {
   every="$(jq -r '.every // 1' <<<"$entry")"; when="$(jq -r '.when // "always"' <<<"$entry")"
   n="$(st_get session)"; target="$(st_get target)"; extra="$(st_get extra_task)"
   if (( n % every != 0 )); then echo "SKIP: runs every $every sessions"; return 0; fi
+  if [[ "$agent" == contract || "$agent" == contract-review ]]; then
+    [[ "$(st_get contract_step)" == "$agent" ]] || { echo "SKIP: no contract step is due (run: contract next)"; return 0; }
+    local ct; ct="Harness session $n. Progress: $("$FL" stats). Target feature: $target. $(contract_task "$agent" "$target")"
+    timeout_calc
+    [[ "$T_SECS" -gt 0 ]] && ct="$ct Time box: you have about $(( (T_SECS + 59) / 60 )) minutes of wall time ($T_SRC limit)."
+    echo "$ct"; return 0
+  fi
+  local is_coder=0; [[ "$agent" == coder || "$(jq -r '.use // .agent // ""' <<<"$entry")" == agent:coder ]] && is_coder=1
+  if [[ $is_coder -eq 1 ]] && contract_on && [[ -n "$target" && "$target" != none ]] && contract_required "$target" && ! gate_approved "$target"; then   # also after an escalation (needs_human)
+    echo "SKIP: $target has no approved sprint contract"; return 0
+  fi
   if [[ "$when" == "claimed" || "$agent" == "tester" ]]; then cmd_verify >/dev/null; fi
   if [[ "$when" == "claimed" && -z "$(claimed_ids)" ]]; then echo "SKIP: nothing claimed$( [[ -n "$(st_get verify_failed)" ]] && echo " (verify commands failed: $(st_get verify_failed))")"; return 0; fi
   if [[ "$when" == "failing" && -z "$("$FL" next)" ]]; then echo "SKIP: nothing failing"; return 0; fi
@@ -661,6 +800,21 @@ cmd_task() {
   local ctx; ctx="$(feature_context "$target")"
   [[ -n "$ctx" && "$agent" != "tester" ]] && task="$task $ctx"
   [[ -n "$extra" ]] && task="$task $extra"
+  if contract_on; then
+    local notes
+    if [[ $is_coder -eq 1 && -n "$target" && "$target" != none ]] && gate_approved "$target"; then
+      task="$task Approved sprint contract: read .harness/contract.sh show $target and implement every criterion; you cannot change it."
+      notes="$("$CONTRACT" notes "$target")"
+      [[ -n "$notes" ]] && task="$task Reviewer notes on $target (advisory, not criteria; take the cheap ones): $notes."
+    elif [[ "$agent" == tester ]]; then
+      local cid with=""; for cid in $(claimed_ids); do gate_approved "$cid" && with="$with $cid"; done
+      for cid in $with; do
+        notes="$("$CONTRACT" notes "$cid")"
+        [[ -n "$notes" ]] && task="$task Reviewer notes on $cid (advisory: worth probing, never a criterion result; a real defect is a finding): $notes."
+      done
+      [[ -n "$with" ]] && task="$task Approved sprint contracts exist for:$with. Besides the locked examples, check every criterion of .harness/contract.sh show <ID>; any failed criterion fails the feature. Report each non-example criterion with .harness/report.sh <ID> <verdict> \"<note>\" --criteria <file.json> holding [{\"id\": \"C001\", \"status\": \"pass|fail|not_run\", \"observed\": \"what you ran and saw\"}]."
+    fi
+  fi
   if is_extension "$(jq -r '.use // ""' <<<"$entry")"; then
     local np; np="$(newly_passing | tr '\n' ' ' | sed 's/ *$//')"
     task="$task Commits this session: $(st_get head_before)..HEAD. Features passed this session: ${np:-none}.
@@ -757,11 +911,13 @@ cmd_end() {
   REVERTED=0; CAL_RESTORED=0
   if [[ "$(fanout_workers | jq length)" -gt 0 ]]; then cmd_fanout merge >/dev/null; fi   # a runner that skipped it
   check_backlog_snapshot
+  contract_settle
   cmd_verify >/dev/null
   if ! has_tester; then # no tester in the pipeline: verified claims are accepted as passes
     local id; for id in $(claimed_ids); do "$FL" pass "$id" >/dev/null; echo "harness: (no tester in pipeline) accepted claim $id" >&2; done
   fi
   local unauth=""
+  unauth="$(st_get_json contract_unauth | jq -r 'map(" " + .) | join("")')"
   if [[ -f "$HARNESS_DIR/.calibration_cases.snapshot" ]] && ! cmp -s "$HARNESS_DIR/.calibration_cases.snapshot" "$HARNESS_DIR/calibration/cases.json" 2>/dev/null; then
     cp "$HARNESS_DIR/.calibration_cases.snapshot" "$HARNESS_DIR/calibration/cases.json"
     echo "harness: an agent edited the calibration cases (human-owned); restored" >&2
@@ -792,10 +948,11 @@ cmd_end() {
   if has_tester; then # no evidence, no PASS: a verified feature with examples needs complete replay results from this tester run
     local eid
     for eid in $(newly_passing); do
-      [[ "$(jq -r --arg id "$eid" '.features[] | select(.id == $id) | ((.examples // []) | length) > 0' "$HARNESS_DIR/feature_list.json")" == true ]] || continue
+      [[ "$(jq -r --arg id "$eid" '.features[] | select(.id == $id) | ((.examples // []) | length) > 0' "$HARNESS_DIR/feature_list.json")" == true ]] \
+        || { contract_on && contract_required "$eid"; } || continue
       if ! "$PLUGIN_ROOT/scripts/harness-report.sh" check "$eid" --since "$(st_get tester_started_at)" >/dev/null 2>"$HARNESS_DIR/sessions/.evidence.err"; then
-        "$FL" fail "$eid" "marked passing without complete replay evidence ($(tr '\n' ' ' < "$HARNESS_DIR/sessions/.evidence.err" | cut -c1-200)); run .harness/replay.sh $eid and report with .harness/report.sh" >/dev/null
-        echo "harness: WARNING $eid passed without replay evidence; reset to failing" >&2
+        "$FL" fail "$eid" "marked passing without complete replay evidence or contract results ($(tr '\n' ' ' < "$HARNESS_DIR/sessions/.evidence.err" | cut -c1-200)); run .harness/replay.sh $eid and report with .harness/report.sh (with --criteria if it has a contract)" >/dev/null
+        echo "harness: WARNING $eid passed without replay evidence or complete contract results; reset to failing" >&2
         unauth="$unauth $eid"
       fi
     done
@@ -868,6 +1025,7 @@ cmd_end() {
   [[ -n "$GUARD_FILES" ]] && emit TESTER_EDITED "$GUARD_FILES"
   [[ -n "$GUARD_STRAY" ]] && emit WARN "the tester left new files in the project; removed: $GUARD_STRAY"
   [[ ${CAL_RESTORED:-0} -eq 1 ]] && emit WARN "an agent edited the calibration cases; restored"
+  [[ "$(st_get contract_blocked)" == true ]] && emit WARN "the sprint contract of $(st_get target) made no progress this session; see $HARNESS_DIR/sessions/"
   [[ ${GOAL_RESTORED:-0} -eq 1 ]] && emit WARN "GOAL.md was changed during the session; restored (the rejected text is in $HARNESS_DIR/tmp/GOAL.rejected.md; change it between sessions)"
   if [[ "$(cfg '.calibration.enabled | if . == null then true else . end')" == true ]]; then
     [[ "${CAL_SCAN:-}" =~ ^calibrate:\ ([1-9][0-9]*)\ new ]] && emit WARN "evaluator calibration: ${BASH_REMATCH[1]} feature(s) passed and later failed (possible false positives). Review: .harness/calibrate.sh candidates"
@@ -938,6 +1096,7 @@ cmd_fanout() {
       local max n target ids id path branch list='[]'
       max="$(jq -r '(.parallel // {}).max_workers // 1' "$CFG")"; n="$(st_get session)"; target="$(st_get target)"
       [[ "$max" =~ ^[0-9]+$ && "$max" -gt 1 && -n "$target" ]] || { emit WORKERS 1; return 0; }
+      if contract_on; then emit WORKERS 1; return 0; fi   # contracts are agreed one feature at a time
       ids="$("$FL" batch "$max")"
       if [[ "$(wc -l <<<"$ids" | tr -d ' ')" -lt 2 ]]; then emit WORKERS 1; return 0; fi
       # progress.md: concatenate both sides instead of conflicting
@@ -1083,6 +1242,7 @@ cmd="${1:-}"; shift || true
 case "$cmd" in
   begin)       cmd_begin "$@" ;;
   plan)        cmd_plan ;;
+  contract)    cmd_contract "$@" ;;
   agent-info)  cmd_agent_info "$@" ;;
   task)        cmd_task "$@" ;;
   spawn-info)  cmd_spawn_info "$@" ;;

@@ -1,6 +1,6 @@
 # Roadmap v5: Intent Contract và Sprint Contract
 
-Trạng thái: **I1 đã implement và chạy thử với agent thật; I2 đã implement; C1 đã implement (chưa dùng được trong loop, giữ `off`); các mốc khác là thiết kế, chưa implement.** Sprint Contract học từ bài Anthropic Engineering "Harness design for long-running application development" (24/03/2026), nơi generator và evaluator thống nhất tiêu chí "xong" **trước khi** viết code. Intent Contract (phỏng vấn người dùng ở `/init` và `/add`) là phần bổ sung của repo này, không có trong phần tóm tắt bài gốc đã dùng.
+Trạng thái: **I1 đã implement và chạy thử với agent thật; I2 đã implement; C1, C2, C3 đã implement; C4 đã đo (xem "Kết quả C4": giữ mặc định `off`); các mốc khác là thiết kế, chưa implement.** Sprint Contract học từ bài Anthropic Engineering "Harness design for long-running application development" (24/03/2026), nơi generator và evaluator thống nhất tiêu chí "xong" **trước khi** viết code. Intent Contract (phỏng vấn người dùng ở `/init` và `/add`) là phần bổ sung của repo này, không có trong phần tóm tắt bài gốc đã dùng.
 
 ## Hai lớp contract
 
@@ -232,6 +232,60 @@ Tester ở bước [4]:
 - Report ghi `contract_sha256` và số tiêu chí pass/fail theo `criteria[].id`.
 
 Contract được duyệt **chỉ** chạm vào tester qua dữ liệu, nên cổng "No evidence, no PASS" giữ nguyên.
+
+## Đã implement ở C2 (khác bản nháp bên dưới)
+
+- Không thêm bước vào `pipeline` và không có `mode`/`when` mới. `step.sh contract next` quyết định bước kế (`propose`, `review`, `done`, `escalated`, `blocked`); hai bước ảo `contract` (coder) và `contract-review` (tester) chạy trước pipeline, model riêng qua `contract.proposer_model`/`reviewer_model`.
+- Gate ghi các lần duyệt nó thấy vào `.harness/.contracts_gate.json` (gitignore). Clone mới mất file này nên contract được duyệt lại.
+- Bật contract thì chạy một coder mỗi lần.
+
+## Đã implement ở C3
+
+- `report.sh --criteria <file>`: `[{id, status: pass|fail|not_run, observed}]`. `pass` bị từ chối nếu contract không còn được duyệt hoặc có tiêu chí chưa pass. Tiêu chí `example` lấy kết quả từ replay (tester chỉ được đánh `fail`). Không nhận tiêu chí ngoài contract.
+- Report ghi `contract: {sha256, total, passed, failed, not_run, criteria[]}`. Gate cuối phiên đòi report pass của đúng phiên, đúng hash, đủ tiêu chí; `feature-list.sh pass` gọi thẳng sẽ bị reset.
+- Tiêu chí fail được ghi vào note và đưa vào task của coder ở lần thử sau.
+- Giới hạn: `observed` do tester tự khai; script không chạy lại `proposed_example`, `verify`, `probe`.
+- Chạy thử (2026-11-30, Claude thật, chỉ hai bước contract trên CLI todo mẫu, một feature): đề xuất, `needs_revision` với 4 lỗi cụ thể, sửa, `approved` ở vòng 2; 5 lần gọi agent trong đó 4 là contract, khoảng 3 phút, 1,06 USD. Phát hiện: reviewer duyệt contract đòi đổi `replay.command` và thêm wrapper; prompt đã sửa thành `needs_human`. Chạy lại lần hai không đề xuất đổi cấu hình (export `TODO_FILE` khi verify) và được duyệt ở vòng 2, 0,96 USD, nên quy tắc mới chưa được kiểm chứng.
+- Chạy trọn vòng (2026-11-30, Claude thật, agent con được toàn quyền Bash, cùng CLI todo mẫu, spec có `setup` để replay tự cô lập): contract duyệt ở vòng 2, coder implement, tester chạy tay C002–C009 và pass cả 9 tiêu chí trong một session; 6 lần gọi agent, khoảng 3 phút, 1,19 USD, trong đó contract 0,82 USD (khoảng 69%). Chạy lại độc lập 6 `proposed_example` bằng script riêng: pass cả 6.
+- Vòng fail rồi sửa: dùng lại contract đã duyệt, lần implement đầu là code cài sẵn lỗi (nhận text rỗng nhưng vẫn qua EX001). Tester thật đánh fail đúng C003, coder thật (leo thang lên opus) sửa theo tiêu chí fail trong task, tester pass ở session 2; 3 lần gọi agent thật, 0,75 USD.
+- Phát hiện: prompt đề xuất contract không nói hình dạng `example`, bản nộp đầu bị từ chối và agent phải grep file harness. Đã thêm hai mẫu vào prompt coder và vào thông báo lint (mới test bằng bộ test, chưa chạy lại với agent thật).
+- Chưa chạy: `/run` tương tác theo contract, `needs_human` và `max_rounds` với agent thật, dự án lớn hơn một feature.
+
+## Kết quả C4 (2026-11-30)
+
+Cách đo: CLI ghi chi tiêu (python3), 4 feature (2, 3, 4, 5 steps), mỗi feature một example happy path khóa. Hai lần với `mode: off`, hai lần với `mode: all`, model mặc định, agent con thật. Chấm bằng 35 kiểm thử ẩn viết từ spec (lời giải mẫu pass 35/35, bản cài lỗi bị bắt); agent không đọc chúng (đã soát lệnh trong transcript). Khi contract bị đẩy lên người, người đo trả lời một câu trung lập ("áp dụng góp ý còn lại") rồi chạy tiếp.
+
+| | off (2 lần) | all (2 lần) |
+|---|---|---|
+| Chi phí | 1,47 và 1,61 USD | 7,33 và 6,37 USD (khoảng 4,4 lần) |
+| Thời gian agent | 5,0 và 5,4 phút | 24,3 và 20,9 phút (khoảng 4,3 lần) |
+| Số lần gọi agent | 8 và 8 | 28 và 32 |
+| Kiểm thử ẩn | 35/35, 35/35 | 35/35, 35/35 |
+| Phải hỏi người | 0, 0 | 1, 3 (4 trên 8 feature) |
+| Tester đánh fail | 0, 0 | 1, 0 |
+
+Chi phí trung bình mỗi feature (off / all, USD): F001 0,50 / 2,46; F002 0,30 / 1,14; F003 0,41 / 1,81; F004 0,35 / 1,46.
+
+- Bước contract chiếm khoảng 53% chi phí ở `all` (review 2,5 USD, đề xuất 1,16 USD mỗi lần chạy). Coder và tester cũng đắt hơn khoảng 2 lần so với `off`, vì phải làm và chấm 12-39 tiêu chí.
+- Reviewer bắt sửa ngay vòng đầu ở cả 8/8 feature (21 lần review, 13 `needs_revision`). Cả 4 lần hỏi người đều do hết `max_rounds`, không có `needs_human`. Các câu hỏi đọc được là góp ý mới ở vòng 2 (thiếu kiểm thử, contract tự mâu thuẫn), không phải quyết định sản phẩm. Chạy không người giám sát, một lần dừng ngay feature đầu với 0 feature xong.
+- Chất lượng: backlog này không phân biệt được hai chế độ (đều đạt trần). Kiểm tra thêm sau khi chạy (không nằm trong kế hoạch): một tester ở `all` phát hiện `total` hỏng với số từ 4300 chữ số, coder sửa; cả hai lần `off`, lần `all` còn lại và lời giải mẫu đều có lỗi này. Một đề xuất backlog khác từ `all` nêu CSV lỏng dấu ngoặc kép, là câu hỏi sản phẩm thật.
+- 21 lần review, 21 bản đề xuất được nhận, 0 lần bị từ chối vì sai hình dạng `example` (1 lần lint từ chối vì lý do khác): sửa prompt ở C3 có tác dụng.
+- Giới hạn: mỗi chế độ 2 lần, một backlog nhỏ, spec viết chặt; kiểm thử ẩn do cùng người viết spec; bốn lần chạy song song; một lần gọi agent treo khoảng 10 phút do lệnh shell của chính agent (ảnh hưởng thời gian thực, nên bảng dùng thời gian agent). Tổng chi phí đo 16,78 USD.
+
+Khuyến nghị:
+
+- Giữ mặc định `off`. Không đặt `auto` làm mặc định: ước tính `auto` (`min_steps: 3`) trên backlog này tốn khoảng 4,9 USD (3,2 lần `off`), và bỏ qua đúng F001, feature duy nhất lộ lỗi thật. Số steps là chỉ báo rủi ro kém trong mẫu này (một trường hợp).
+- Dùng lớp 2 theo từng feature rủi ro cao: `mode: auto`, `min_steps` rất lớn, đặt `"contract": true` trên feature cần.
+- Trước khi xét lại mặc định: tách góp ý chặn và góp ý khuyên để vòng cuối không đẩy lên người vì thiếu kiểm thử nhỏ; script tự chạy `proposed_example`; đo lại trên backlog lớn hơn, spec mơ hồ hơn, nơi `off` thực sự có lỗi.
+
+## Sửa reviewer sau C4
+
+- Mỗi góp ý có `severity`: `blocking` hoặc `advisory` (thiếu thì tính là `blocking`). `needs_revision` và `needs_human` bắt buộc có ít nhất một góp ý chặn; `approved` chỉ được kèm góp ý khuyên.
+- Chặn: step hoặc quy tắc của spec không có kiểm thử nào, tiêu chí không quan sát được, mâu thuẫn khiến bản đúng bị fail hoặc bản sai được yêu cầu, làm yếu example khóa, vượt phạm vi feature, giả định sai, không verify được. Còn lại là khuyên.
+- Vòng sau nhận danh sách góp ý chặn của vòng trước và được dặn: điểm đáng lẽ nêu được từ trước thì chỉ là khuyên. Vòng cuối được báo là `needs_revision` sẽ dừng feature chờ người.
+- Góp ý khuyên của lần duyệt đi vào task của coder và tester dưới dạng ghi chú (`contract.sh notes <ID>`), không phải tiêu chí. Câu hỏi đẩy lên người và việc phát hiện góp ý lặp chỉ tính góp ý chặn.
+- Script chỉ kiểm hình thức. Việc phân loại đúng vẫn là phán đoán của reviewer; mới test bằng agent giả, **chưa đo lại với agent thật**, nên chưa biết tỷ lệ đẩy lên người có giảm không.
+- Đánh đổi: một lỗ hổng thật bị phát hiện muộn có thể chỉ thành ghi chú.
 
 ## Cấu hình
 

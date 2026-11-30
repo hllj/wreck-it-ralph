@@ -250,6 +250,22 @@ while true; do
   [[ -n "$(kv BRANCH "$OUT")" ]] && log "   rollout $(kv ROLLOUT "$OUT"): working on branch $(kv BRANCH "$OUT") (base $(kv BASE "$OUT") is not touched)"
 
   session_failed=0
+  # Sprint contract: propose and review until approved, escalated or stuck (the gate decides and bounds it).
+  while true; do
+    cn="$("$STEP" contract next)"; action="$(kv ACTION "$cn")"; cstep="$(kv STEP "$cn")"
+    case "$action" in
+      propose|review) ;;
+      none) break ;;
+      *) log "   contract: $action $(kv TARGET "$cn")"; break ;;
+    esac
+    task="$("$STEP" task "$cstep")"
+    [[ "$task" == SKIP:* ]] && break
+    logfile="$HARNESS_DIR/sessions/$(printf '%03d' "$n")-$cstep.log"; [[ -e "$logfile" ]] && logfile="${logfile%.log}-$((SECONDS)).log"
+    log "   ▶ $cstep (fresh context) → $logfile"
+    rc=0; run_agent "$cstep" "$task" "$logfile" || rc=$?
+    if [[ $rc -eq 0 ]]; then log "   ✓ $cstep finished"
+    else log "   ✗ $cstep exited with an error (see log)"; session_failed=1; break; fi
+  done
   while IFS=$'\t' read -r agent blocking every when; do
     if [[ "$agent" == coder ]] && run_parallel_coders "$n"; then continue; fi
     task="$("$STEP" task "$agent")"
@@ -266,7 +282,7 @@ while true; do
       log "   ✗ $agent exited with an error (see log)"
       if [[ "$blocking" == "true" ]]; then session_failed=1; break; fi
     fi
-  done < <("$STEP" plan)
+  done < <([[ $session_failed -eq 1 ]] || "$STEP" plan)
 
   END="$("$STEP" end)"
   SPEND="$("$STEP" ledger total)"

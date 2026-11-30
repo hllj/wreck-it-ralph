@@ -14,10 +14,16 @@
 #   lint <ID> [--file PATH]        machine checks of a contract (default: the stored one)
 #   propose <ID> --file PATH       lint, then store it as `proposed` (a new round after a review)
 #   review <ID> approved|needs_revision|needs_human [--file FINDINGS.json]
-#                                  findings: [{"criterion": "C002", "issue": "..."}]; required unless approved
+#                                  findings: [{"criterion": "C002", "issue": "...", "severity": "blocking|advisory"}]
+#                                  no severity = blocking. needs_revision/needs_human need a blocking finding;
+#                                  approved may carry advisory ones only
+#   notes <ID>                     advisory findings of the current review, one line ("" when none)
 #   check <ID>                     exit 0 only if approved, unchanged and not stale
 #   status [ID]                    "<ID> <state> <round>" (tab separated)
 #   show <ID>                      state and content
+#   info <ID>                      JSON: state, round, stale, intact, content hash, escalated, repeated finding
+#   void <ID> <why>                put a contract back to `proposed` (used by the gate)
+#   escalate <ID>                  ask the human about a contract the reviews could not settle (used by the gate)
 
 set -euo pipefail
 
@@ -110,13 +116,15 @@ lint() { # id file -> 0 ok; prints problems and returns 1
         | .examples = ((.examples // []) + [$c[0].criteria | to_entries[] | select(.value.kind == "proposed_example")
             | .value.example + {id: "EX\(900000 + .key)", name: .value.text}])]}' "$FILE" > "$tmp"
     "$FL" validate --file "$tmp" >/dev/null 2>&1 \
-      || problems="a proposed example is not a valid example (input, non-empty expect, assertions in exact|partial|contains|regex, or steps of those)"
+      || problems='a proposed example is not a valid example. Shape: {"input": {...}, "expect": {non-empty}, "assertions": {"<expect key>": "exact|partial|contains|regex"}} (assertions optional), or {"steps": [<those>, ...]}'
     rm -f "$tmp"
   fi
   [[ -z "$problems" ]] && return 0
   sed 's/^/contract: /' <<<"$problems" >&2
   return 1
 }
+
+BLOCKING='[.[] | select((.severity // "blocking") == "blocking")]'   # a finding without severity blocks
 
 check() { # id
   local id="$1" state
@@ -162,7 +170,8 @@ case "$cmd" in
     stale=0; [[ -n "$state" && "$(spec_hash "$id")" != "$(st "$id" spec_sha256)" ]] && stale=1
     [[ "$state" == approved && $stale -eq 0 ]] && die "$id already has an approved contract; it is locked"
     lint "$id" "$f" || die "not proposed: fix the problems above"
-    if [[ -z "$state" || $stale -eq 1 ]]; then round=1
+    escalated="$(st "$id" escalated)"   # a human answered: a new cycle of rounds starts
+    if [[ -z "$state" || $stale -eq 1 || "$escalated" == true ]]; then round=1
     elif [[ "$state" != proposed ]]; then round=$((round + 1)); fi
     mkdir -p "$DIR"; tmp="$(content "$id").tmp.$$"; jq . "$f" > "$tmp" && mv "$tmp" "$(content "$id")"
     write_state "$id" proposed "$round"
@@ -174,9 +183,17 @@ case "$cmd" in
     if [[ "${3:-}" == "--file" ]]; then
       findings="$(jq -c . "${4:?path required}" 2>/dev/null)" || die "findings are not valid JSON"
       jq -e 'type == "array" and all(.[]; type == "object" and (.issue | type == "string" and length > 0))' <<<"$findings" >/dev/null \
-        || die "findings must be a list of {criterion?, issue}"
+        || die "findings must be a list of {criterion?, issue, severity?}"
+      jq -e 'all(.[]; (.severity // "blocking") | IN("blocking", "advisory"))' <<<"$findings" >/dev/null \
+        || die "a finding's severity must be blocking or advisory"
     fi
-    [[ "$verdict" == approved || "$findings" != '[]' ]] || die "$verdict needs findings (--file) that say what is wrong"
+    blocking="$(jq "$BLOCKING | length" <<<"$findings")"
+    if [[ "$verdict" == approved ]]; then
+      [[ "$blocking" == 0 ]] || die "an approval cannot carry blocking findings: mark them \"severity\": \"advisory\" only if they are, otherwise answer needs_revision"
+    else
+      [[ "$findings" != '[]' ]] || die "$verdict needs findings (--file) that say what is wrong"
+      [[ "$blocking" != 0 ]] || die "$verdict needs a blocking finding; if everything left is advisory, approve and pass the findings with --file"
+    fi
     [[ "$(st "$id" state)" == proposed ]] || die "$id has no proposed contract to review"
     [[ "$(spec_hash "$id")" == "$(st "$id" spec_sha256)" ]] || die "the feature spec changed since this contract was proposed; propose it again"
     round="$(st "$id" round)"; hash=""
@@ -201,8 +218,43 @@ case "$cmd" in
     [[ -f "$(content "$1")" ]] || die "$1 has no contract"
     jq -n --slurpfile s "$(statef "$1")" --slurpfile c "$(content "$1")" '{state: $s[0], contract: $c[0]}'
     ;;
+  info)
+    need_id "${1:-}"; id="$1"; state="$(st "$id" state)"; round="$(st "$id" round)"; round="${round:-0}"
+    stale=false; intact=false; hash=""; repeated=false
+    [[ -f "$(content "$id")" ]] && hash="$(content_hash "$(content "$id")" 2>/dev/null || echo unreadable)"
+    [[ -n "$state" && "$(spec_hash "$id")" != "$(st "$id" spec_sha256)" ]] && stale=true
+    [[ "$state" == approved && "$hash" == "$(st "$id" approved_sha256)" ]] && intact=true
+    a="$DIR/$id.review-$((round - 1)).json"; b="$DIR/$id.review-$round.json"
+    if [[ $round -ge 2 && -f "$a" && -f "$b" ]]; then
+      repeated="$(jq -n --slurpfile a "$a" --slurpfile b "$b" '
+        def keys_of: [.findings[] | select((.severity // "blocking") == "blocking") | "\(.criterion // "")|\(.issue | ascii_downcase | gsub("[^a-z0-9]+"; " "))"];
+        ($a[0] | keys_of) as $x | ($b[0] | keys_of) | any(. as $k | $x | index([$k]) != null)')"
+    fi
+    jq -cn --arg s "$state" --argjson r "$round" --argjson st "$stale" --argjson in "$intact" --arg h "$hash" --argjson rep "$repeated" \
+      --argjson esc "$([[ "$(st "$id" escalated)" == true ]] && echo true || echo false)" \
+      '{state: $s, round: $r, stale: $st, intact: $in, hash: $h, repeated: $rep, escalated: $esc}'
+    ;;
+  notes)
+    need_id "${1:-}"; f="$DIR/$1.review-$(st "$1" round).json"
+    [[ -f "$f" ]] || exit 0
+    jq -r '[.findings[] | select(.severity == "advisory") | "[\(.criterion // "-")] \(.issue | .[0:200])"] | .[0:8] | join("; ")' "$f"
+    ;;
+  void)
+    need_id "${1:-}"; id="$1"
+    [[ -n "$(st "$id" state)" && -f "$(content "$id")" ]] || die "$id has no contract"
+    round="$(st "$id" round)"; write_state "$id" proposed "${round:-1}"
+    echo "contract: $id is back to proposed: ${2:-voided}" >&2
+    ;;
+  escalate)
+    need_id "${1:-}"; id="$1"; state="$(st "$id" state)"; round="$(st "$id" round)"
+    case "$state" in needs_revision|needs_human) ;; *) die "$id has nothing to escalate (state: ${state:-none})" ;; esac
+    issues="$(jq -r '[.findings[] | select((.severity // "blocking") == "blocking") | .issue] | join("; ") | .[0:400]' "$DIR/$id.review-$round.json" 2>/dev/null || true)"
+    "$FL" ask "$id" "stage: contract (round $round, $state): ${issues:-no findings recorded}. How should this be decided?" >/dev/null
+    tmp="$(statef "$id").tmp.$$"; jq '.escalated = true' "$(statef "$id")" > "$tmp" && mv "$tmp" "$(statef "$id")"
+    echo "contract: $id escalated to a human"
+    ;;
   *)
-    sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//' >&2
+    sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//' >&2
     exit 1
     ;;
 esac

@@ -56,7 +56,7 @@ fi
 cmode="$(jq -r '.contract.mode // "off"' "$CFG" 2>/dev/null)"
 case "$cmode" in
   off) ;;
-  auto|all) warn "contract.mode is '$cmode', but no pipeline step writes or reviews contracts yet: features that need one cannot be claimed. Set it to \"off\"" ;;
+  auto|all) ok "sprint contracts: $cmode (propose and review before implementing; features run one at a time)" ;;
   *) warn "contract.mode must be off, auto or all, not '$cmode'" ;;
 esac
 if [[ "$(jq -r '.calibration.enabled | if . == null then true else . end' "$CFG" 2>/dev/null)" == true ]]; then

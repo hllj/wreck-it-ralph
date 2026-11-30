@@ -1,7 +1,7 @@
 #!/bin/bash
 # harness-report.sh - the tester's verdict, backed by replay evidence. "No evidence, no PASS."
 #
-# Usage: report.sh <ID> pass|fail|blocked|inconclusive "<note>" [--findings <file.json>]
+# Usage: report.sh <ID> pass|fail|blocked|inconclusive "<note>" [--findings <file.json>] [--criteria <file.json>]
 #        report.sh check <ID> [--since ISO-TIME]
 #
 # pass          refused unless EVERY locked example of the feature has a passing replay result produced
@@ -11,6 +11,11 @@
 # blocked       could not be tested (app/environment): the feature stays claimed, no failed attempt is counted.
 # inconclusive  not enough evidence to decide: feature-list.sh ask <note> (a human decides).
 # check         exit 0 if the evidence is complete (used by the gate at the end of a session).
+#
+# A feature that needs a sprint contract (contract.mode) is judged criterion by criterion: pass is refused
+# unless the contract is approved and unchanged and EVERY criterion passed. `example` criteria are decided by
+# the replay (the tester may only fail one); the rest come from --criteria: [{id, status: pass|fail|not_run,
+# observed}]. No average: one failed criterion fails the feature.
 #
 # Writes .harness/evidence/<ID>/report.json and report.md (git-ignored; copy what you want to keep).
 
@@ -29,12 +34,25 @@ SINCE=""
 if [[ "$MODE" == check ]]; then
   [[ "${1:-}" == "--since" ]] && SINCE="${2:-}"
 else
-  DECISION="${1:-}"; NOTE="${2:-}"; FINDINGS="[]"
-  if [[ "${3:-}" == "--findings" ]]; then
-    ff="${4:-}"; [[ -f "$ff" ]] || die "--findings needs a JSON file (an array of {kind, criterion, input, expected, observed, severity})"
-    jq -e 'type == "array" and all(.[]; type == "object")' "$ff" >/dev/null 2>&1 || die "$ff must be a JSON array of finding objects"
-    FINDINGS="$(jq -c . "$ff")"
-  fi
+  DECISION="${1:-}"; NOTE="${2:-}"; FINDINGS="[]"; CRITERIA="[]"
+  shift; [[ $# -gt 0 ]] && shift
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --findings)
+        ff="${2:-}"; [[ -f "$ff" ]] || die "--findings needs a JSON file (an array of {kind, criterion, input, expected, observed, severity})"
+        jq -e 'type == "array" and all(.[]; type == "object")' "$ff" >/dev/null 2>&1 || die "$ff must be a JSON array of finding objects"
+        FINDINGS="$(jq -c . "$ff")" ;;
+      --criteria)
+        cf="${2:-}"; [[ -f "$cf" ]] || die "--criteria needs a JSON file (an array of {id, status: pass|fail|not_run, observed})"
+        jq -e 'type == "array" and all(.[]; type == "object" and (.id | type == "string") and (.status | IN("pass", "fail", "not_run")))' "$cf" >/dev/null 2>&1 \
+          || die "$cf must be a JSON array of {id, status: pass|fail|not_run, observed}"
+        jq -e 'all(.[]; .status == "not_run" or (.observed | type == "string" and test("[^[:space:]]")))' "$cf" >/dev/null \
+          || die "every pass or fail needs \"observed\": what you ran and saw"
+        CRITERIA="$(jq -c . "$cf")" ;;
+      *) die "unknown option: $1" ;;
+    esac
+    shift; [[ $# -gt 0 ]] && shift
+  done
   case "$DECISION" in pass|fail|blocked|inconclusive) ;; *) die "decision must be pass, fail, blocked or inconclusive" ;; esac
   [[ "$DECISION" == pass || -n "$NOTE" ]] || die "$DECISION needs a note (what you saw / what blocks you / the question)"
   st="$HARNESS_DIR/.step_state.json"
@@ -64,10 +82,41 @@ summary="$(jq -c '{total: length, passed: (map(select(.status == "pass")) | leng
                    not_run: (map(select(.status != "pass" and .status != "fail" and .status != "error")) | length)}' <<<"$results")"
 complete=0; jq -e '.passed == .total' <<<"$summary" >/dev/null && complete=1
 
+# sprint contract: 0 = this feature needs one, 1 = it does not
+needs=0; "$HERE/contract.sh" required "$ID" || needs=$?
+[[ $needs -le 1 ]] || die "cannot tell whether $ID needs a sprint contract (see the message above)"
+contract=null; chash=""; cwhy=""
+if [[ $needs -eq 0 ]]; then
+  if cwhy="$("$HERE/contract.sh" check "$ID" 2>&1)"; then cwhy=""; chash="$("$HERE/contract.sh" info "$ID" | jq -r .hash)"; fi
+fi
+
 if [[ "$MODE" == check ]]; then
-  [[ $complete -eq 1 ]] && exit 0
-  echo "report: $ID evidence incomplete: $(jq -r '[.[] | select(.status != "pass") | "\(.example)=\(.status)"] | join(", ")' <<<"$results")" >&2
-  exit 1
+  if [[ $complete -ne 1 ]]; then
+    echo "report: $ID evidence incomplete: $(jq -r '[.[] | select(.status != "pass") | "\(.example)=\(.status)"] | join(", ")' <<<"$results")" >&2
+    exit 1
+  fi
+  [[ $needs -eq 0 ]] || exit 0
+  [[ -z "$cwhy" ]] || { echo "report: $ID has no approved contract to be judged against ($cwhy)" >&2; exit 1; }
+  jq -e --arg h "$chash" --arg s "$SINCE" '.status == "passed" and .tested_at >= $s and .contract.sha256 == $h
+      and .contract.total > 0 and .contract.passed == .contract.total' "$DIR/report.json" >/dev/null 2>&1 \
+    || { echo "report: $ID evidence incomplete: no passing report of this run covers every criterion of the approved contract" >&2; exit 1; }
+  exit 0
+fi
+
+if [[ $needs -eq 0 && -z "$cwhy" ]]; then
+  cdoc="$("$HERE/contract.sh" show "$ID" | jq -c .contract)" || die "cannot read the contract of $ID"
+  unknown="$(jq -r --argjson c "$cdoc" '[.[].id] - [$c.criteria[].id] | join(", ")' <<<"$CRITERIA")"
+  [[ -z "$unknown" ]] || die "not in the contract of $ID: $unknown (the tester cannot add criteria; report new problems as findings)"
+  contract="$(jq -cn --arg h "$chash" --argjson c "$cdoc" --argjson r "$results" --argjson t "$CRITERIA" '
+    [$c.criteria[] | . as $x | ([$t[] | select(.id == $x.id)] | last) as $said
+      | (if $x.kind == "example" then
+           ([$r[] | select(.example == $x.ref) | .status][0] // "not_run") as $s
+           | if $said.status == "fail" or $s == "fail" or $s == "error" then "fail" elif $s == "pass" then "pass" else "not_run" end
+         else $said.status // "not_run" end) as $status
+      | {id: $x.id, kind: $x.kind, text: $x.text, status: $status,
+         observed: (if $x.kind == "example" and $said.status != "fail" then "replay of \($x.ref)" else $said.observed // "" end)}]
+    | {sha256: $h, total: length, passed: (map(select(.status == "pass")) | length), failed: (map(select(.status == "fail")) | length),
+       not_run: (map(select(.status == "not_run")) | length), criteria: .}')" || die "cannot judge the criteria of $ID"
 fi
 
 total="$(jq -r .total <<<"$summary")"
@@ -75,6 +124,15 @@ if [[ "$DECISION" == pass && "$total" -gt 0 && $complete -eq 0 ]]; then
   echo "report: NO EVIDENCE, NO PASS. Replay results for $ID are incomplete: $(jq -r '[.[] | select(.status != "pass") | "\(.example)=\(.status)"] | join(", ")' <<<"$results")" >&2
   echo "        run: .harness/replay.sh $ID   (statuses: not_run/stale = run it now; altered = example changed since the replay; partial = only some steps were replayed, run it without --step; fail/error = the feature is not passing)" >&2
   exit 1
+fi
+
+if [[ "$DECISION" == pass && $needs -eq 0 ]]; then
+  [[ -z "$cwhy" ]] || { echo "report: $ID cannot pass without an approved sprint contract ($cwhy)" >&2; exit 1; }
+  if ! jq -e '.passed == .total' <<<"$contract" >/dev/null; then
+    echo "report: NO EVIDENCE, NO PASS. Contract criteria of $ID that did not pass: $(jq -r '[.criteria[] | select(.status != "pass") | "\(.id)=\(.status)"] | join(", ")' <<<"$contract")" >&2
+    echo "        check each one and report it with --criteria <file.json>; a criterion that fails means the verdict is fail" >&2
+    exit 1
+  fi
 fi
 
 case "$DECISION" in pass) status=passed ;; fail) status=failed ;; *) status="$DECISION" ;; esac
@@ -91,8 +149,8 @@ if [[ "$cov" != null && -f "$HARNESS_DIR/coverage/$ID-ratchet.json" ]]; then
   cov="$(jq -c --slurpfile r "$HARNESS_DIR/coverage/$ID-ratchet.json" '. + {ratchet: ($r[0] | {verdict, mode, reason, regressions, baseline_commit})}' <<<"$cov")"
 fi
 jq -n --arg id "$ID" --arg s "$status" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg sha "$(git rev-parse HEAD 2>/dev/null || echo none)" \
-      --arg note "$NOTE" --argjson findings "${FINDINGS:-[]}" --argjson sum "$summary" --argjson r "$results" --argjson cov "$cov" \
-  '{feature_id: $id, status: $s, tested_at: $at, commit_sha: $sha, examples: $sum, coverage: $cov, note: $note, findings: $findings, results: $r,
+      --arg note "$NOTE" --argjson findings "${FINDINGS:-[]}" --argjson sum "$summary" --argjson r "$results" --argjson cov "$cov" --argjson contract "$contract" \
+  '{contract: $contract, feature_id: $id, status: $s, tested_at: $at, commit_sha: $sha, examples: $sum, coverage: $cov, note: $note, findings: $findings, results: $r,
     replay: (["./.harness/replay.sh \($id)"] + ($r | map("./.harness/replay.sh \($id) --example \(.example)")))}' > "$DIR/report.json"
 {
   echo "# $ID: $(printf %s "$status" | tr a-z A-Z)"
@@ -104,6 +162,7 @@ jq -n --arg id "$ID" --arg s "$status" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo
   jq -r 'if .coverage then "- Coverage (\(.coverage.scope), \(.coverage.note)): lines \(.coverage.changed_files.lines.covered)/\(.coverage.changed_files.lines.total)" + (if .coverage.changed_files.branches then ", branches \(.coverage.changed_files.branches.covered)/\(.coverage.changed_files.branches.total)" else ", branches n/a" end) + (if .coverage.gaps then "; gaps \(.coverage.gaps.total), unclassified \(.coverage.gaps.unclassified)" else "" end) + (if .coverage.ratchet then "; ratchet \(.coverage.ratchet.verdict) (\(.coverage.ratchet.mode))" else "" end) else empty end' "$DIR/report.json"
   echo
+  jq -r 'if .contract then "## Contract criteria (\(.contract.passed)/\(.contract.total) passed, contract \(.contract.sha256[0:12]))\n" + ([.contract.criteria[] | "- \(.id) \(.text): **\(.status | ascii_upcase)** \(.observed)"] | join("\n")) + "\n" else empty end' "$DIR/report.json"
   echo "## Replay evidence"
   jq -r '.results[] | "- \(.example) \(.name): **\(.status | ascii_upcase)** (\(.evidence))"' "$DIR/report.json"
   echo
@@ -115,7 +174,9 @@ jq -n --arg id "$ID" --arg s "$status" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 case "$DECISION" in
   pass) "$FL" pass "$ID" ;;
-  fail) "$FL" fail "$ID" "$NOTE" ;;
+  fail)
+    bad="$(jq -r '[.criteria[]? | select(.status == "fail") | .id] | join(", ")' <<<"$contract")"
+    "$FL" fail "$ID" "$NOTE${bad:+ (failed contract criteria: $bad)}" ;;
   blocked) "$FL" blocked "$ID" "$NOTE" ;;
   inconclusive) "$FL" ask "$ID" "$NOTE" ;;
 esac
