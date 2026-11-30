@@ -28,6 +28,7 @@
 #                                interactive: the orchestrator passes the usage the Agent tool reported)
 #   ledger report [--all] [--by session]   tokens (in, out, cache, total), escalations and, when known, cost per role and model
 #   ledger total                 TOKENS= (in + out + cache creation; cache reads excluded), CACHE_READ=, COST=, MINUTES=, RUNS=
+#   next [--new-run] [--prev ok|failed|skipped]   interactive loop: note the last step, print the next agent or the stop
 #   progress [<ID>]              the recent progress.md entries and the ones about <ID> (at most 8192 bytes)
 #   budget                       REMAINING_USD= (empty when no cost cap) for the current run
 #   verify                       run gate-owned verify commands for claimed features (also run
@@ -1289,6 +1290,7 @@ case "$cmd" in
   note)        cmd_note "$@" ;;
   ledger)      cmd_ledger "$@" ;;
   progress)    "$PLUGIN_ROOT/scripts/harness-progress.sh" "$@" ;;
+  next)        exec "$PLUGIN_ROOT/scripts/harness-next.sh" "$@" ;;
   budget)      cmd_budget ;;
   timeout)     cmd_timeout "$@" ;;
   unlock)      cmd_unlock ;;

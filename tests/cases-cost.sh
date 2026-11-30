@@ -176,6 +176,49 @@ tagged_project_cost; .harness/run.sh --once >$LOGD/par.log 2>&1
 check "parallel coders are recorded with their model" 'jq -es "[.[] | select(.agent==\"coder\")] | length == 2 and all(.[]; .model == \"sonnet\")" .harness/ledger.jsonl >/dev/null'
 check "/run treats a FAIL verdict as a finished step" 'grep -q "FAIL verdict did its job" "$ROOT/commands/run.md"'
 
+echo "cost: step.sh next"
+kvn() { sed -n "s/^$1=//p" <<<"$OUT" | head -n1; }
+nx() { OUT="$($S next "$@" 2>"$LOGD/next.err")"; }
+sess() { cat .harness/session_count; }
+new_project 2; FL=.harness/feature-list.sh
+nx --new-run </dev/null
+check "next opens a session on the coder"      '[[ "$(kvn ACTION)" == agent && "$(kvn STEP)" == coder && "$(kvn TYPE)" == wreck-it-ralph:coder && "$(kvn MODEL)" == sonnet && "$(kvn SESSION)" == 1 ]] && grep -q "^---TASK---$" <<<"$OUT" && grep -q "Target feature: F001" <<<"$OUT"'
+nx </dev/null
+check "next without --prev repeats the step"   '[[ "$(kvn STEP)" == coder && "$(kvn SESSION)" == 1 && "$(sess)" == 1 ]]'
+$FL claim F001 >/dev/null
+nx --prev ok <<<"coder done"
+check "next moves to the tester"               '[[ "$(kvn STEP)" == tester && "$(kvn SESSION)" == 1 ]] && grep -q "coder ok: coder done" .harness/sessions/001-notes.md'
+$FL pass F001 >/dev/null
+nx --prev ok <<<"verified"
+check "next ends and begins in one call"       'grep -q "^SESSION_END=1 | 1/2 passing" <<<"$OUT" && [[ "$(kvn STEP)" == coder && "$(kvn SESSION)" == 2 && "$(kvn TARGET)" == F002 ]]'
+check "a session with no queued usage warns"   'grep -q "^WARN=no usage recorded for step coder" <<<"$OUT"'
+nx --prev failed <<<"agent crashed"
+check "a failed blocking step ends the session" 'grep -q "^SESSION_END=2 " <<<"$OUT" && [[ "$(kvn SESSION)" == 3 && "$(kvn STEP)" == coder ]] && ! grep -q "tester" .harness/sessions/002-notes.md'
+$FL claim F002 >/dev/null; nx --prev ok <<<"c"; $FL pass F002 >/dev/null; nx --prev ok <<<"t"
+check "next stops when done"                   '[[ "$(kvn ACTION)" == stop && "$(kvn CODE)" == 0 ]] && grep -q "^SESSION_END=" <<<"$OUT"'
+nx </dev/null
+check "next after the stop stays stopped"      '[[ "$(kvn ACTION)" == stop ]]'
+
+new_project 1; T="$LOGD/hook.jsonl"; fx_transcript "$T" claude-opus-5-5
+nx --new-run </dev/null; hk wreck-it-ralph:coder "$T" r1; .harness/feature-list.sh claim F001 >/dev/null; nx --prev ok <<<"c"; hk wreck-it-ralph:tester "$T" r2; .harness/feature-list.sh pass F001 >/dev/null; nx --prev ok <<<"t"
+check "recorded usage gives no warning"        '! grep -q "no usage recorded" <<<"$OUT" && line r2 | jq -e ".[0].agent==\"tester\"" >/dev/null'
+
+new_project 1; echo dirty > dirty.txt; nx --new-run </dev/null
+check "next passes begin refusals through"     '[[ "$(kvn ACTION)" == stop && "$(kvn CODE)" == 4 ]]'
+new_project 1; nx --new-run --max-sessions 0 </dev/null
+check "next passes the session cap through"    '[[ "$(kvn ACTION)" == stop && "$(kvn CODE)" == 2 ]]'
+new_project 1; set_trusted_cfg '.pipeline = [{name:"prep", use:"cmd:touch .harness/ran.flag"}, {agent:"coder"}]'; nx --new-run </dev/null
+check "next runs cmd steps itself"             '[[ -f .harness/ran.flag && "$(kvn STEP)" == coder ]]'
+new_project 1; set_trusted_cfg '.pipeline = [{name:"lint", use:"skill:lint-check"}]'; nx --new-run </dev/null
+check "next gives extensions their prompt and task" '[[ "$(kvn TYPE)" == general-purpose && "$(kvn STEP)" == lint ]] && grep -q "Use the Skill tool" <<<"$OUT" && grep -q "Target feature: F001" <<<"$OUT"'
+new_project 1; set_trusted_cfg '.contract.mode = "all" | .replay = {adapter:"cli", command:"echo"}'; nx --new-run </dev/null
+check "next drives contract steps first"       '[[ "$(kvn STEP)" == contract && "$(kvn TYPE)" == wreck-it-ralph:coder ]] && grep -q "CONTRACT PROPOSAL" <<<"$OUT"'
+nx --prev ok <<<"did nothing"
+check "a stuck contract does not loop forever" '[[ "$(kvn ACTION)" == agent || "$(kvn ACTION)" == stop ]] && [[ "$(sess)" -le 4 ]]'
+new_project 1; set_trusted_cfg '.pipeline = [{agent:"tester", when:"claimed"}]'; nx --new-run </dev/null
+check "sessions that skip everything end in a stop" '[[ "$(kvn ACTION)" == stop && "$(kvn CODE)" == 3 ]]'
+check "/run uses next"                         'grep -q "step.sh next --new-run" "$ROOT/commands/run.md" && ! grep -q "step.sh spawn-info" "$ROOT/commands/run.md"'
+
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   echo; echo "passed: $PASS  failed: $FAIL"
   [[ $FAIL -eq 0 ]]

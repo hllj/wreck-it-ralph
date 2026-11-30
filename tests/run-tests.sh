@@ -1539,7 +1539,7 @@ check "the reviewer is told how to grade findings"   'grep -q "CONTRACT REVIEW.*
 check "a later round knows the earlier blocking findings and that it is the last" 'grep -q "CONTRACT REVIEW of F001 (round 2).*Round 1 blocked on.*problem in round 1.*last round" $LOGD/sev.tasks && ! grep -q "CONTRACT REVIEW of F001 (round 1).*last round" $LOGD/sev.tasks'
 check "advisory notes reach coder and tester"        '[[ $(grep -c "Reviewer notes.*advisory.*also try unicode" $LOGD/sev.tasks) -eq 2 ]]'
 check "the tester prompt grades review findings"     'grep -q "severity" "$ROOT/agents/tester.md" && grep -q "advisory" "$ROOT/agents/tester.md"'
-check "/run drives the contract loop"                'grep -q "step.sh contract next" "$ROOT/commands/run.md"'
+check "/run drives the contract loop"                'grep -q "step.sh next" "$ROOT/commands/run.md"'
 check "agents know both contract modes"              'grep -q "CONTRACT PROPOSAL" "$ROOT/agents/coder.md" && grep -q "CONTRACT REVIEW" "$ROOT/agents/tester.md"'
 unset FAKE_CONTRACT_LOG
 
