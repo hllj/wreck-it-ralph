@@ -41,6 +41,9 @@ else
       --findings)
         ff="${2:-}"; [[ -f "$ff" ]] || die "--findings needs a JSON file (an array of {kind, criterion, input, expected, observed, severity})"
         jq -e 'type == "array" and all(.[]; type == "object")' "$ff" >/dev/null 2>&1 || die "$ff must be a JSON array of finding objects"
+        jq -e 'all(.[]; (.severity | IN("blocker", "major", "minor")) and .observed != null
+                 and (.observed | if type == "string" then test("[^[:space:]]") else true end))' "$ff" >/dev/null \
+          || die "every finding needs \"severity\": blocker|major|minor and \"observed\": what you ran and saw"
         FINDINGS="$(jq -c . "$ff")" ;;
       --criteria)
         cf="${2:-}"; [[ -f "$cf" ]] || die "--criteria needs a JSON file (an array of {id, status: pass|fail|not_run, observed})"
@@ -133,6 +136,12 @@ if [[ "$DECISION" == pass && $needs -eq 0 ]]; then
     echo "        check each one and report it with --criteria <file.json>; a criterion that fails means the verdict is fail" >&2
     exit 1
   fi
+fi
+
+if [[ "$DECISION" == fail ]] && ! jq -en --argjson s "$summary" --argjson c "$contract" --argjson f "$FINDINGS" \
+     '$s.failed > 0 or ($c.failed // 0) > 0 or ($f | length) > 0' >/dev/null; then
+  echo "report: a fail needs a recorded defect: a failed example (replay.sh $ID), a failed contract criterion (--criteria), or at least one finding (--findings <file.json>)" >&2
+  exit 1
 fi
 
 case "$DECISION" in pass) status=passed ;; fail) status=failed ;; *) status="$DECISION" ;; esac
