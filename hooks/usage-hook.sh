@@ -3,7 +3,7 @@
 # (.harness/step.sh ledger collect). It only appends one line to .harness/usage-queue.jsonl.
 #
 # Writes nothing outside a harness project, in headless runs (the runner records those from the CLI's own
-# output), or for other people's agents when no loop session is open. It must never disturb the session:
+# output), or for other agents that no open loop step launched. It must never disturb the session:
 # every path exits 0.
 
 [[ -z "${HARNESS_HEADLESS:-}" ]] || exit 0
@@ -24,12 +24,15 @@ agent="$(field agent_id)"; type="$(field agent_type)"; transcript="$(field agent
 
 state="$(jq -c 'select(type == "object")' "$dir/.harness/.step_state.json" 2>/dev/null)"
 [[ -n "$state" ]] || state='{}'
-in_session="$(jq -r '.in_session // false' <<<"$state" 2>/dev/null)"
-[[ "$type" == wreck-it-ralph:* || "$in_session" == true ]] || exit 0
+# An agent belongs to the run when an interactive session is open and it is the type the current step launches.
+# Anything else running beside the loop (another chat, a headless run next to it) is not charged to the run:
+# harness agents are still recorded, outside any run.
+mine="$(jq -r --arg t "$type" '.in_session == true and .headless != true and .step_type == $t' <<<"$state" 2>/dev/null)"
+[[ "$mine" == true || "$type" == wreck-it-ralph:* ]] || exit 0
 
 jq -cn --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson st "$state" --arg a "$agent" --arg type "$type" \
-  --arg t "$transcript" --arg main "$(field transcript_path)" --arg uuid "$(field session_id)" '
-  ($st.in_session == true) as $in
+  --arg t "$transcript" --arg main "$(field transcript_path)" --arg uuid "$(field session_id)" --argjson mine "${mine:-false}" '
+  $mine as $in
   | {at: $at, run: (if $in then ($st.run // 0) else 0 end), session: (if $in then ($st.session // 0) else 0 end),
      step: (if $in and (($st.step_name // "") != "") then $st.step_name else ($type | sub("^.*:"; "")) end),
      escalated: ($in and ($st.step_escalated == true)),

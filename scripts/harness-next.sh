@@ -1,8 +1,9 @@
 #!/bin/bash
 # harness-next.sh - the interactive orchestrator's one command (.harness/step.sh next).
 #
-# Usage: step.sh next [--new-run] [--max-sessions N] [--rollout L1|L2|L3] [--prev ok|failed|skipped]
-#        (with --prev, the one-line note about the step comes on stdin)
+# Usage: step.sh next [--new-run] [--max-sessions N] [--rollout L1|L2|L3] [--prev ok|failed|skipped [--step NAME]]
+#        (with --prev, the one-line note about the step comes on stdin; --step names the step being reported, so a
+#        report sent twice is not applied to the step after it)
 #
 # It notes the previous step, then does everything the gates need until there is an agent to launch: begins and
 # ends sessions, runs the sprint contract and pipeline order, skips steps that do not apply, runs `cmd:` steps,
@@ -30,19 +31,33 @@ st_edit() { local tmp="$STATE.tmp.$$"; jq "$@" "$STATE" > "$tmp" && mv "$tmp" "$
 stop_now() { emit ACTION stop; emit REASON "$1"; emit CODE "$2"; exit 0; }
 note() { printf '%s' "$3" | "$STEP" note "$1" "$2" >/dev/null; } # step status text
 
-newrun=0; prev=""; begin_args=()
+newrun=0; prev=""; reported=""; begin_args=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --new-run) newrun=1; shift ;;
     --max-sessions) begin_args+=(--max-sessions "${2:?number required}"); shift 2 ;;
     --rollout) begin_args+=(--rollout "${2:?L1|L2|L3 required}"); shift 2 ;;
     --prev) prev="${2:?ok|failed|skipped required}"; shift 2 ;;
+    --step) reported="${2:?step name required}"; shift 2 ;;
     *) die "unknown option: $1" ;;
   esac
 done
 case "$prev" in ""|ok|failed|skipped) ;; *) die "--prev must be ok, failed or skipped" ;; esac
 text=""
 if [[ -n "$prev" && ! -t 0 ]]; then text="$(cat)"; fi
+
+# One `next` at a time: it ends and begins sessions.
+LOCKDIR="$HARNESS_DIR/tmp/next.lock"
+mkdir -p "$HARNESS_DIR/tmp"
+if ! mkdir "$LOCKDIR" 2>/dev/null; then
+  pid="$(cat "$LOCKDIR/pid" 2>/dev/null || true)"
+  if { [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; } || { [[ -z "$pid" ]] && [[ -n "$(find "$LOCKDIR" -prune -mmin -1 2>/dev/null)" ]]; }; then
+    die "another next is already running (pid ${pid:-unknown}); wait for it, then run next again"
+  fi
+  rm -rf "$LOCKDIR"; mkdir "$LOCKDIR" || die "another next is already running"
+fi
+echo $$ > "$LOCKDIR/pid"
+trap 'rm -rf "$LOCKDIR"' EXIT
 
 "$STEP" ledger collect >/dev/null 2>&1 || true
 
@@ -68,7 +83,7 @@ end_session() {
   sed -n -e '/^NEEDS_HUMAN=/p' -e '/^WARN=/p' -e '/^VERIFY_FAILED=/p' -e '/^UNVERIFIED_RESET=/p' -e '/^TESTER_EDITED=/p' <<<"$out"
   for s in $issued; do # budgets rely on the ledger: say so when a launched agent left no usage
     jq -es --argjson run "$run" --argjson n "$n" --arg s "$s" 'any(.[]; .run == $run and .session == $n and .agent == $s)' "$HARNESS_DIR/ledger.jsonl" >/dev/null 2>&1 \
-      || emit WARN "no usage recorded for step $s (is the plugin's SubagentStop hook active?)"
+      || emit WARN "no usage recorded for step $s (is the plugin's SubagentStop hook active, and can .harness/step.sh ledger collect read the transcript?)"
   done
   st_edit 'del(.next)'
   if [[ "$(kv NEXT "$out")" == stop ]]; then
@@ -116,10 +131,14 @@ else
   if [[ -n "$(st '.stopped.code // empty')" ]]; then stop_now "$(st .stopped.reason)" "$(st .stopped.code)"; fi
   pending="$(st '.next.pending.step // empty')"
   if [[ -n "$pending" ]]; then
+    if [[ -n "$reported" && "$reported" != "$pending" ]]; then
+      echo "harness-next: step $reported was already reported; $pending is the step that is out" >&2; prev=""
+    fi
     if [[ -z "$prev" ]]; then [[ -f "$SAVED" ]] || die "step $pending is out but its text is gone: pass --prev ok|failed"; cat "$SAVED"; exit 0; fi
     blocking="$(st '.next.pending.blocking')"
     note "$pending" "$prev" "$text"
     st_edit 'del(.next.pending)'
+    if [[ "$prev" == skipped ]]; then st_edit --arg s "$pending" '.next.issued -= [$s]'; fi # nothing ran: no usage to expect
     if [[ "$prev" == failed && "$blocking" == true ]]; then end_session; fi
   fi
 fi

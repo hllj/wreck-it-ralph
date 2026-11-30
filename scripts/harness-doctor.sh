@@ -84,7 +84,9 @@ case $rc in
 esac
 if [[ "$(jq -r '.preset // ""' "$CFG" 2>/dev/null)" == web ]]; then # the agents' tool list names this server
   found=0
-  for f in .mcp.json "$HOME/.claude.json"; do jq -e '.mcpServers.playwright' "$f" >/dev/null 2>&1 && found=1; done
+  for f in .mcp.json "$HOME/.claude.json"; do # project, user and local scope
+    jq -e --arg p "$(pwd -P)" '.mcpServers.playwright // .projects[$p].mcpServers.playwright' "$f" >/dev/null 2>&1 && found=1
+  done
   [[ $found -eq 1 ]] || warn "no MCP server named playwright for /run: coder and tester only get browser tools from a server with that name"
 fi
 m="$(jq -r '.mcp_config // ""' "$CFG")"

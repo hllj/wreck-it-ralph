@@ -8,6 +8,7 @@
 - **`every: N`** now counts from the step's last success, so a missed curator run is caught up. A tester's FAIL verdict is explicitly a finished step.
 - **`step.sh next`** drives `/run` with one command per step.
 - Parallel coders are recorded with their model.
+- A skipped `every: N` step also waits N sessions; a failed one is retried in the next session.
 - Not tried with real agents: the hook, the tool lists (including `mcp__playwright__*` and a missing server), `next` in a real `/run`, and any saving. Tested with the scripted suite and stub agents only.
 
 ## 0.0.10 (pre-release)

@@ -83,7 +83,9 @@ $S begin --new-run >/dev/null 2>&1; $S task coder >/dev/null
 hk wreck-it-ralph:coder "$T" c1
 check "hook uses the step of the open session"        'q c1 | jq -e ".[0] | .step==\"coder\" and .session==1 and .run>0 and .escalated==false" >/dev/null'
 hk general-purpose "$T" g1
-check "hook queues extension agents in a session"     'q g1 | jq -e ".[0].step==\"coder\"" >/dev/null'
+check "another agent during a built-in step is ignored" 'q g1 | jq -e "length==0" >/dev/null'
+hk wreck-it-ralph:planner "$T" p2
+check "a planner beside the loop is not charged to it" 'q p2 | jq -e ".[0].run==0 and .[0].step==\"planner\"" >/dev/null'
 mkdir -p sub; hk wreck-it-ralph:coder "$T" c2 "$P/sub"
 check "hook finds the project from a subdirectory"    'q c2 | jq -e "length==1" >/dev/null'
 HARNESS_HEADLESS=1 hk wreck-it-ralph:coder "$T" h1
@@ -218,6 +220,56 @@ check "a stuck contract does not loop forever" '[[ "$(kvn ACTION)" == agent || "
 new_project 1; set_trusted_cfg '.pipeline = [{agent:"tester", when:"claimed"}]'; nx --new-run </dev/null
 check "sessions that skip everything end in a stop" '[[ "$(kvn ACTION)" == stop && "$(kvn CODE)" == 3 ]]'
 check "/run uses next"                         'grep -q "step.sh next --new-run" "$ROOT/commands/run.md" && ! grep -q "step.sh spawn-info" "$ROOT/commands/run.md"'
+
+echo "cost: review findings"
+usage_project
+set_cfg '.pricing["claude-opus-5-5"].input = "4"'
+$S ledger collect >$LOGD/r1.log 2>&1
+check "a bad price override falls back, with a warning"  'grep -q "config.pricing" $LOGD/r1.log && line a1 | jq -e ".[0].cost_usd==0.013016" >/dev/null'
+usage_project; rec r9 claude-opus-5-5 0 0 0 100 | jq -c '.timestamp = 12345' >> "$T"; $S ledger collect >/dev/null 2>&1
+check "an odd field type does not drop the agent"        'line a1 | jq -e ".[0].output_tokens==250" >/dev/null'
+usage_project; rm "$T"; mkdir "$T"; $S ledger collect >$LOGD/r2.log 2>&1
+check "a transcript that cannot be parsed is reported"   'grep -q "a1" $LOGD/r2.log && grep -q "\"a1\"" .harness/usage-queue.jsonl'
+usage_project claude-opus-5-5-20261101; $S ledger collect >/dev/null 2>&1
+check "a dated model id gets the family price"           'line a1 | jq -e ".[0].cost_usd==0.013016" >/dev/null'
+usage_project claude-fable-5-2; $S ledger collect >/dev/null 2>&1
+check "fable models are priced"                          'line a1 | jq -e ".[0].cost_usd > 0" >/dev/null'
+usage_project; $S ledger collect >/dev/null 2>&1; jq -c 'if .agent_id == "a1" then .output_tokens = 7 else . end' .harness/ledger.jsonl > "$LOGD/led" && cp "$LOGD/led" .harness/ledger.jsonl
+$S ledger collect >/dev/null 2>&1
+check "an unchanged transcript is not read again"        'line a1 | jq -e ".[0].output_tokens==7" >/dev/null'
+new_project 1; set_cfg '.budget.max_cost_usd=5'; T="$LOGD/unpriced.jsonl"; fx_transcript "$T" mystery-9
+$S begin --new-run >/dev/null 2>&1; $S task coder >/dev/null; hk wreck-it-ralph:coder "$T" m1
+OUT="$($S end 2>/dev/null)"
+check "a cost cap that cannot see a model says so"       'grep -q "^WARN=.*max_cost_usd.*mystery-9" <<<"$OUT"'
+
+new_project 1; T="$LOGD/ext.jsonl"; fx_transcript "$T" claude-opus-5-5
+set_trusted_cfg '.pipeline = [{name:"lint", use:"skill:lint-check"}]'
+$S begin --new-run >/dev/null 2>&1; $S task lint >/dev/null; hk general-purpose "$T" x1; hk Explore "$T" x2
+check "hook queues the agent an extension step launches" 'q x1 | jq -e ".[0].step==\"lint\" and .[0].run>0" >/dev/null && q x2 | jq -e "length==0" >/dev/null'
+new_project 1; T="$LOGD/hl.jsonl"; fx_transcript "$T" claude-opus-5-5
+HARNESS_HEADLESS=1 $S begin --new-run >/dev/null 2>&1; HARNESS_HEADLESS=1 $S task coder >/dev/null
+hk wreck-it-ralph:coder "$T" y1; hk general-purpose "$T" y2
+check "another session is not charged to a headless run" 'q y1 | jq -e ".[0].run==0" >/dev/null && q y2 | jq -e "length==0" >/dev/null'
+
+new_project 2; FL=.harness/feature-list.sh
+nx --new-run </dev/null; $FL claim F001 >/dev/null; nx --prev ok --step coder <<<"c"
+nx --prev ok --step coder <<<"sent twice"
+check "a repeated report does not answer the next step"  '[[ "$(kvn STEP)" == tester ]] && ! grep -q "sent twice" .harness/sessions/001-notes.md && ! grep -q "tester ok" .harness/sessions/001-notes.md'
+mkdir -p .harness/tmp/next.lock; echo $$ > .harness/tmp/next.lock/pid
+check "two next calls cannot run at once"                '! $S next </dev/null >/dev/null 2>$LOGD/lock.log && grep -q "already running" $LOGD/lock.log'
+echo 999999 > .harness/tmp/next.lock/pid; nx </dev/null
+check "a lock left by a dead process is taken over"      '[[ "$(kvn STEP)" == tester && ! -d .harness/tmp/next.lock ]]'
+check "/run names the step and allows a long call"       'grep -q -- "--step" "$ROOT/commands/run.md" && grep -q "600000" "$ROOT/commands/run.md"'
+
+new_project 1; set_trusted_cfg '.pipeline = [{agent:"coder"}, {name:"lint", use:"skill:lint-check", optional:true, every:2}]'
+nx --new-run </dev/null; nx --prev ok --step coder <<<"c"; nx --prev ok --step coder <<<"c"
+for i in 1 2 3 4; do [[ "$(kvn STEP)" == lint ]] && break; nx --prev ok --step "$(kvn STEP)" <<<"c"; done
+LS="$(kvn SESSION)"; nx --prev skipped --step lint <<<"not installed"
+check "a skipped step gives no usage warning"            '! grep -q "no usage recorded for step lint" <<<"$OUT"'
+check "a skipped every-N step waits N sessions again"    'jq -e --argjson n "$LS" ".lint == \$n" .harness/.step_last.json >/dev/null'
+new_project 1; set_cfg '.preset="web"'; H1="$(mktemp -d)"
+jq -n --arg p "$(pwd -P)" '{projects: {($p): {mcpServers: {playwright: {command: "npx"}}}}}' > "$H1/.claude.json"
+check "doctor accepts a local-scope playwright server"   '! HOME="$H1" out_has "no MCP server named playwright" .harness/doctor.sh'
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   echo; echo "passed: $PASS  failed: $FAIL"

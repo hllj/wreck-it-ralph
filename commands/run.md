@@ -18,7 +18,7 @@ The only options you may pass through from the user's arguments are `--max-sessi
 
 One command drives it: `.harness/step.sh next`. It owns the order of the steps (sprint contract, then pipeline), begins and ends sessions, skips what does not apply and runs shell steps itself.
 
-**A. Start.** Run `.harness/step.sh next --new-run [--max-sessions N] [--rollout L1|L2|L3]`.
+**A. Start.** Run `.harness/step.sh next --new-run [--max-sessions N] [--rollout L1|L2|L3]`. A `next` call also runs the verify commands and shell steps, so give every call the longest Bash timeout (`600000` ms) and never start a second one while one is running.
 
 **B. Read what it printed.**
 - A `SESSION_END=` line: a session closed in this call. Print it as one line and relay what follows it: `UNVERIFIED_RESET=<ids>` (those features were marked passing without tester verification and were reset), `WARN=`, `VERIFY_FAILED=<ids>` (the gate's verify commands failed for them), `NEEDS_HUMAN=<ids>` (escalated after repeated failures; the loop moves on without them), `TESTER_EDITED=` (the tester changed product source; it was reverted).
@@ -30,7 +30,7 @@ One command drives it: `.harness/step.sh next`. It owns the order of the steps (
 - The task may end with a `Time box:` line; the subagent must stop itself in time (it cannot be killed from here).
 - Usage is recorded automatically (a plugin hook notes each agent and the gates read its transcript): record nothing yourself. The gates check `budget.max_tokens`, `budget.max_wall_minutes` and `budget.max_cost_usd` (on an estimated cost) from that ledger.
 
-**D. Report it and get the next one.** Run `.harness/step.sh next --prev ok|failed` with a one-line outcome (max ~200 chars, what happened or why it failed) on stdin through a quoted heredoc, e.g. `.harness/step.sh next --prev ok <<'EOF'` / the line / `EOF`. Use `failed` if the subagent errored or reported it could not finish. A tester that returned a FAIL verdict did its job: that is `ok`. If `OPTIONAL=true` and the step cannot run (the Agent tool rejects the subagent type, or the subagent answers `EXTENSION UNAVAILABLE`), use `--prev skipped`. Then go to **B**.
+**D. Report it and get the next one.** Run `.harness/step.sh next --prev ok|failed --step <STEP>` (the `STEP=` you just ran) with a one-line outcome (max ~200 chars, what happened or why it failed) on stdin through a quoted heredoc, e.g. `.harness/step.sh next --prev ok --step coder <<'EOF'` / the line / `EOF`. Use `failed` if the subagent errored or reported it could not finish. A tester that returned a FAIL verdict did its job: that is `ok`. If `OPTIONAL=true` and the step cannot run (the Agent tool rejects the subagent type, or the subagent answers `EXTENSION UNAVAILABLE`), use `--prev skipped`. Then go to **B**.
 
 Do not paste or summarize the subagent's full report. If it flagged something the user must decide, keep that one line for the final message. If you lost track (your context was compacted or restarted), run `.harness/step.sh next` with no options: it prints the step that is still out, or the next one.
 

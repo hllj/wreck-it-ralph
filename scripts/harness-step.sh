@@ -289,7 +289,8 @@ mark_step() { # name entry: what the usage hook records for the agent that runs 
   [[ -f "$STATE" ]] || return 0
   local role="$1" use; use="$(jq -r '.use // ""' <<<"$2")"
   case "$use" in agent:*:*) ;; agent:*) role="${use#agent:}" ;; esac
-  st_set_s step_name "$1"; st_set step_escalated "$([[ -n "$(esc_flag "$role" "$2")" ]] && echo true || echo false)"
+  st_set_s step_name "$1"; st_set_s step_type "$( (cmd_spawn_info "$1" 2>/dev/null || true) | sed -n 's/^TYPE=//p' | head -n1)"
+  st_set step_escalated "$([[ -n "$(esc_flag "$role" "$2")" ]] && echo true || echo false)"
 }
 cmd_ledger() {
   local sub="${1:-}"; shift || true
@@ -663,7 +664,8 @@ cmd_begin() {
           --argjson max "${maxs:-$(cfg '.max_sessions // 100')}" \
       --argjson s0 "$(cat "$SESSION_FILE" 2>/dev/null || echo 0)" \
       --arg rollout "$rollout" --arg rb "$rbranch" --arg base "$base" \
-      '{run:$run, start_head:$head, ran:0, stuck:0, extra_task:"", max:$max, session:0, session_start:$s0, in_session:false,
+      --argjson headless "$([[ -n "${HARNESS_HEADLESS:-}" ]] && echo true || echo false)" \
+      '{headless:$headless, run:$run, start_head:$head, ran:0, stuck:0, extra_task:"", max:$max, session:0, session_start:$s0, in_session:false,
         rollout:$rollout, run_branch:$rb, base_branch:$base}' > "$STATE"
     ensure_all_ignores "$HARNESS_DIR" >&2 || true
     [[ -d "$WT_DIR" ]] && cmd_fanout cleanup
@@ -1046,6 +1048,11 @@ cmd_end() {
   emit STUCK "$stuck/$limit"
   local maxd lines large=0; maxd="$(bcfg max_diff_lines)"; lines="$(session_diff_lines)"
   emit DIFF_LINES "$lines"
+  local blind=""
+  if [[ "$(bcfg max_cost_usd)" != "0" && -f "$LEDGER" ]]; then
+    blind="$(jq -rs --argjson run "$(st_get run)" '[.[] | select(.run == $run and .source == "transcript" and .agent != "orchestrator" and .cost_usd == null) | .model] | unique | join(", ")' "$LEDGER" 2>/dev/null || true)"
+  fi
+  [[ -z "$blind" ]] || emit WARN "budget.max_cost_usd cannot see agents on a model without a price: $blind (add it to config.pricing)"
   if [[ "$maxd" != "0" && "$lines" -gt "$maxd" ]]; then
     large=1; emit WARN "session $n changed $lines lines (budget.max_diff_lines $maxd); review the commits"
   fi
@@ -1084,7 +1091,7 @@ cmd_note() { # agent status [text | stdin]
   n="$(st_get session)"; mkdir -p "$HARNESS_DIR/sessions"
   file="$HARNESS_DIR/sessions/$(printf '%03d' "${n:-0}")-notes.md"
   printf -- '- [%s] %s %s: %s\n' "$(date +%H:%M:%S)" "$agent" "$status" "$text" >> "$file"
-  if [[ "$status" == ok ]]; then # what "every: N" counts from
+  if [[ "$status" != failed ]]; then # what "every: N" counts from (a skipped step waits too; a failed one is retried)
     local last='{}'; [[ -f "$STEP_LAST" ]] && last="$(jq -c 'select(type == "object")' "$STEP_LAST" 2>/dev/null || echo '{}')"
     [[ -n "$last" ]] || last='{}'
     jq -c --arg a "$agent" --argjson n "${n:-0}" '.[$a] = $n' <<<"$last" > "$STEP_LAST.tmp.$$" && mv "$STEP_LAST.tmp.$$" "$STEP_LAST"
