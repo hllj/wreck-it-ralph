@@ -2,7 +2,7 @@
 
 **English** · [Tiếng Việt](testing-and-verification.vi.md)
 
-A plain-words explanation of the testing and verification ideas this plugin applies, written to be re-read later. Command details live in `README.md`, section "Testing".
+A plain-words explanation of the testing and verification ideas this plugin applies, written to be re-read later. Command details live in [reference.md](reference.md), section "Testing".
 
 ## 1. Core ideas
 

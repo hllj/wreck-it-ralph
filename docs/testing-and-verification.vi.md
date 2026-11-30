@@ -2,7 +2,7 @@
 
 [English](testing-and-verification.md) · **Tiếng Việt**
 
-Tài liệu này giải thích đơn giản các ý tưởng về test và verification mà plugin áp dụng, để đọc lại sau này. Chi tiết lệnh nằm trong `README.md`, mục "Testing".
+Tài liệu này giải thích đơn giản các ý tưởng về test và verification mà plugin áp dụng, để đọc lại sau này. Chi tiết lệnh nằm trong [reference.vi.md](reference.vi.md), mục "Test: example, replay, coverage".
 
 ## 1. Ý tưởng cốt lõi
 
