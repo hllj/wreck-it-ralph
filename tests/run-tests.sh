@@ -223,6 +223,13 @@ check "/backlog offers to reject an unwanted amend"      'grep -q "confirms the 
 check "coder names the proposal in its question"         'grep -q "proposal id in the question" "$ROOT/agents/coder.md"'
 check "coder does not build against a still-locked assumption" 'grep -q "answer contradicts a still-locked assumption.*do not build" "$ROOT/agents/coder.md"'
 
+# a real run asked "Approve?" after showing nothing: the question itself must carry what gets locked
+ask="$(grep -A8 '^4\. Approval' "$ROOT/commands/add.md")"
+check "the approval question carries examples, assumptions, verify" 'grep -q "question text itself.*input.*expect.*assumption.*verify" <<<"$ask"'
+check "the approval question shows all of them"    'grep -q "all of them, never a selection" <<<"$ask"'
+check "it may not point at text elsewhere"         'grep -q "never refer to a summary" <<<"$ask"'
+check "--approve still prints the full proposal"   'grep -q -- "--approve.*final answer" <<<"$ask"'
+
 echo "coverage engine + gaps"
 new_project 2
 CV=.harness/coverage.sh
