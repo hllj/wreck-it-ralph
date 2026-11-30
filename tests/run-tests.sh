@@ -1,24 +1,9 @@
 #!/bin/bash
 # Self-contained tests for the harness scripts (no real claude needed).
 set -uo pipefail
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-PASS=0; FAIL=0
-LOGD="$(mktemp -d)"   # per-run log dir (no fixed /tmp names)
-ok()   { echo "  ✓ $1"; PASS=$((PASS+1)); }
-bad()  { echo "  ✗ $1"; FAIL=$((FAIL+1)); }
-out_has() { local pat="$1" o; shift; o="$("$@" 2>&1)"; grep -q -- "$pat" <<<"$o"; } # avoids SIGPIPE from grep -q under pipefail
-check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
+# shellcheck source=lib.sh
+source "$(cd "$(dirname "$0")" && pwd)/lib.sh"
 
-new_project() { # n_features
-  P="$(mktemp -d)"; cd "$P"
-  git init -q; git config user.email t@t; git config user.name t
-  "$ROOT/scripts/harness-setup.sh" >/dev/null
-  jq -n --argjson n "$1" '{project:"t",features:[range(1;$n+1)|{id:("F"+(.|tostring|("00"+.)[-3:])),category:"functional",priority:.,description:("feature "+(.|tostring)),steps:["do it"],passes:false}]}' > .harness/feature_list.json
-  printf '#!/bin/bash\nexit 0\n' > .harness/init.sh; chmod +x .harness/init.sh
-  "$ROOT/scripts/harness-setup.sh" --finalize >/dev/null
-  jq '.claude_bin="'"$ROOT"'/tests/fake-claude.sh"' .harness/config.json > .harness/c && mv .harness/c .harness/config.json && .harness/step.sh trust accept >/dev/null
-  git add -A; git commit -qm cfg
-}
 
 echo "feature-list.sh"
 new_project 3
@@ -717,7 +702,6 @@ check "tester prompt demands probing + known-issue check" 'grep -q "Known issues
 check "coder prompt: claim only what is complete"        'grep -q "Claim only what is complete" "$ROOT/agents/coder.md"'
 
 echo "v3: living backlog (schema, dependencies, questions)"
-st_of() { .harness/feature-list.sh list | awk -F'\t' -v id="$1" '$1==id{print $2}'; }
 set_features() { # jq expression applied to the feature list, then re-lock + commit
   jq "$1" .harness/feature_list.json > .harness/x && mv .harness/x .harness/feature_list.json
   .harness/feature-list.sh lock >/dev/null; .harness/step.sh trust accept >/dev/null; git add -A; git commit -qm spec
@@ -864,7 +848,6 @@ check "max iterations ends the loop"           'hook_in s1 | bash "$HOOK" >/dev/
 check "hook needs no perl"                     '! grep -q perl "$HOOK"'
 
 echo "phase 2: ledger and budgets"
-set_cfg() { jq "$1" .harness/config.json > .harness/c && mv .harness/c .harness/config.json; git add -A; git commit -qm cfg >/dev/null 2>&1 || true; }
 new_project 3
 S=.harness/step.sh
 $S begin --new-run >/dev/null
@@ -970,7 +953,6 @@ check "stop hook has a long timeout"          '[[ "$(jq ".hooks.Stop[0].hooks[0]
 
 unset CLAUDE_CODE_SESSION_ID
 echo "phase 3: pipeline extensions (use:)"
-set_trusted_cfg() { jq "$1" .harness/config.json > .harness/c && mv .harness/c .harness/config.json; .harness/step.sh trust accept >/dev/null; git add -A; git commit -qm cfg >/dev/null 2>&1 || true; }
 EXT_PIPE='.pipeline = [{agent:"coder"}, {agent:"tester", when:"claimed"},
   {name:"review", use:"agent:pr-review-toolkit:code-reviewer", when:"passed", optional:true},
   {name:"security", use:"skill:security-review", when:"tag:auth"},
@@ -1557,7 +1539,7 @@ check "the reviewer is told how to grade findings"   'grep -q "CONTRACT REVIEW.*
 check "a later round knows the earlier blocking findings and that it is the last" 'grep -q "CONTRACT REVIEW of F001 (round 2).*Round 1 blocked on.*problem in round 1.*last round" $LOGD/sev.tasks && ! grep -q "CONTRACT REVIEW of F001 (round 1).*last round" $LOGD/sev.tasks'
 check "advisory notes reach coder and tester"        '[[ $(grep -c "Reviewer notes.*advisory.*also try unicode" $LOGD/sev.tasks) -eq 2 ]]'
 check "the tester prompt grades review findings"     'grep -q "severity" "$ROOT/agents/tester.md" && grep -q "advisory" "$ROOT/agents/tester.md"'
-check "/run drives the contract loop"                'grep -q "step.sh contract next" "$ROOT/commands/run.md"'
+check "/run drives the contract loop"                'grep -q "step.sh next" "$ROOT/commands/run.md"'
 check "agents know both contract modes"              'grep -q "CONTRACT PROPOSAL" "$ROOT/agents/coder.md" && grep -q "CONTRACT REVIEW" "$ROOT/agents/tester.md"'
 unset FAKE_CONTRACT_LOG
 
@@ -1647,6 +1629,9 @@ check "report fail stores structured findings"      '.harness/report.sh F001 fai
 $S begin --new-run >/dev/null 2>&1
 check "the coder task carries the tester findings"  'out_has "expected \"400\" observed \"500\"" $S task coder'
 check "report rejects a malformed findings file"    'echo "{}" > $LOGD/bad.json; ! .harness/report.sh F001 fail "x" --findings $LOGD/bad.json >/dev/null 2>&1'
+
+# shellcheck source=cases-cost.sh
+source "$ROOT/tests/cases-cost.sh"
 
 echo; echo "passed: $PASS  failed: $FAIL"
 [[ $FAIL -eq 0 ]]

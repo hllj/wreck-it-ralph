@@ -1,6 +1,6 @@
 #!/bin/bash
 # Fake `claude -p` used by tests. Behaviour depends on the agent role in --append-system-prompt.
-if [[ "${1:-}" == "--help" ]]; then echo "  --output-format <format>"; [[ -n "${FAKE_BUDGET_FLAG:-}" ]] && echo "  --max-budget-usd <amount>"; exit 0; fi
+if [[ "${1:-}" == "--help" ]]; then echo "  --output-format <format>"; [[ -n "${FAKE_BUDGET_FLAG:-}" ]] && echo "  --max-budget-usd <amount>"; [[ -n "${FAKE_SLIM_FLAGS:-}" ]] && printf '  --tools <tools...>\n  --disable-slash-commands\n  --strict-mcp-config\n'; exit 0; fi
 [[ -n "${FAKE_ARGS_LOG:-}" ]] && printf '%s\n' "$*" >> "$FAKE_ARGS_LOG"
 SYS=""; FMT=text; while [[ $# -gt 0 ]]; do case "$1" in --append-system-prompt) SYS="$2"; shift 2;; --output-format) FMT="$2"; shift 2;; *) shift;; esac; done
 TASK="$(cat)"

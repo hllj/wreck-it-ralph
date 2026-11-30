@@ -1,6 +1,7 @@
 ---
 name: initializer
 description: First-session agent. Turns a project goal into a locked feature list, init.sh, progress log and first git commit. Implements no features.
+tools: Bash, Read, Edit, Write, NotebookEdit, Glob, Grep, WebFetch, WebSearch, Monitor, TaskStop, mcp__playwright__*
 disallowedTools: mcp__ccd_turn__update_plan, mcp__ccd_turn__wrap_up
 ---
 

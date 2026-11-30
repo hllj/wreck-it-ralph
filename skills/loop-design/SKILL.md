@@ -68,7 +68,7 @@ Step fields:
 - `name` (unique, required for `use:` steps)
 - `blocking`: `use:` steps default to `false`
 - `optional`: skip with a note when the plugin is not installed
-- `every: N`
+- `every: N` (due once N sessions have passed since the step last succeeded)
 - `when`: one of `always`, `claimed`, `failing`, `passed` (a feature passed this session) or `tag:<tag>` (the target feature has that tag)
 
 Extension steps receive the session's commit range and the features passed this session. They may `fail` a feature they find broken, or `propose` follow-ups, but they never `pass` or edit the spec.
@@ -95,6 +95,8 @@ Recipes (check what is installed with `.harness/doctor.sh`):
   - `api` and `data` make the tester exercise real requests and real outputs.
 - **Existing code.** Use `init --brownfield` so the current behaviour becomes baseline features that guard against regressions.
 - **Cheaper verifiers.** Give the tester and curator a cheaper `model`, and keep the strongest model for the coder.
+
+**Tools of the built-in agents.** Coder, tester, initializer and curator load only shell and file tools (plus a `playwright` MCP server where they need a browser). A project that needs its own MCP server or a skill inside one of them copies the definition to `.harness/agents/<role>.md`, which runs with every tool.
 
 ## 4. Hooks: let other tools react
 

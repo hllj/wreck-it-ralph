@@ -28,6 +28,8 @@
 #                                interactive: the orchestrator passes the usage the Agent tool reported)
 #   ledger report [--all] [--by session]   tokens (in, out, cache, total), escalations and, when known, cost per role and model
 #   ledger total                 TOKENS= (in + out + cache creation; cache reads excluded), CACHE_READ=, COST=, MINUTES=, RUNS=
+#   next [--new-run] [--prev ok|failed|skipped]   interactive loop: note the last step, print the next agent or the stop
+#   progress [<ID>]              the recent progress.md entries and the ones about <ID> (at most 8192 bytes)
 #   budget                       REMAINING_USD= (empty when no cost cap) for the current run
 #   verify                       run gate-owned verify commands for claimed features (also run
 #                                automatically before the tester and at `end`); failures -> `fail`
@@ -55,6 +57,7 @@ CFG="$HARNESS_DIR/config.json"
 FL="$PLUGIN_ROOT/scripts/feature-list.sh"
 STATE="$HARNESS_DIR/.step_state.json"
 SESSION_FILE="$HARNESS_DIR/session_count"
+STEP_LAST="$HARNESS_DIR/.step_last.json" # session of each step's last successful run
 # shellcheck source=harness-ignores.sh
 source "$PLUGIN_ROOT/scripts/harness-ignores.sh"
 # shellcheck source=harness-lib.sh
@@ -270,16 +273,25 @@ num_ok() { [[ "$1" =~ ^[0-9]+([.][0-9]+)?$ ]]; }
 ledger_totals() { # -> "cost tokens runs" for the current run (state .run)
   local run; run="$(st_get run)"
   if [[ -z "$run" || ! -f "$LEDGER" ]]; then echo "0 0 0"; return 0; fi
-  jq -rs --argjson run "$run" '[.[] | select(.run == $run)] as $e
+  jq -rs --argjson run "$run" '[.[] | select(.run == $run and .agent != "orchestrator")] as $e
     | "\([$e[].cost_usd // 0] | add // 0 | . * 10000 | round / 10000) \([$e[] | (.input_tokens // 0) + (.output_tokens // 0) + (.cache_creation_tokens // 0) + (.tokens // 0)] | add // 0) \($e | length)"' "$LEDGER" 2>/dev/null || echo "0 0 0"
 }
 ledger_cache_read() { # cache-read tokens of the current run (not part of TOKENS)
   local run; run="$(st_get run)"
   if [[ -z "$run" || ! -f "$LEDGER" ]]; then echo 0; return 0; fi
-  jq -rs --argjson run "$run" '[.[] | select(.run == $run) | .cache_read_tokens // 0] | add // 0' "$LEDGER" 2>/dev/null || echo 0
+  jq -rs --argjson run "$run" '[.[] | select(.run == $run and .agent != "orchestrator") | .cache_read_tokens // 0] | add // 0' "$LEDGER" 2>/dev/null || echo 0
 }
 run_minutes() { local run; run="$(st_get run)"; if [[ -n "$run" ]]; then echo $(( ($(date +%s) - run) / 60 )); else echo 0; fi; }
 
+collect_usage() { "$PLUGIN_ROOT/scripts/harness-usage.sh" collect; } # queued agent transcripts -> ledger lines
+collect_quietly() { collect_usage >/dev/null 2>&1 || true; }               # never lets usage recording stop the loop
+mark_step() { # name entry: what the usage hook records for the agent that runs this step
+  [[ -f "$STATE" ]] || return 0
+  local role="$1" use; use="$(jq -r '.use // ""' <<<"$2")"
+  case "$use" in agent:*:*) ;; agent:*) role="${use#agent:}" ;; esac
+  st_set_s step_name "$1"; st_set_s step_type "$( (cmd_spawn_info "$1" 2>/dev/null || true) | sed -n 's/^TYPE=//p' | head -n1)"
+  st_set step_escalated "$([[ -n "$(esc_flag "$role" "$2")" ]] && echo true || echo false)"
+}
 cmd_ledger() {
   local sub="${1:-}"; shift || true
   case "$sub" in
@@ -302,11 +314,14 @@ cmd_ledger() {
          input_tokens: n($itok), output_tokens: n($otok), cache_creation_tokens: n($ccre), cache_read_tokens: n($cread), duration_ms: n($ms), turns: n($turns)} | with_entries(select(.value != null))' >> "$LEDGER"
       echo "recorded"
       ;;
+    collect) collect_usage ;;
     total)
+      collect_quietly
       local t; read -r -a t <<<"$(ledger_totals)"
       emit COST "${t[0]}"; emit TOKENS "${t[1]}"; emit CACHE_READ "$(ledger_cache_read)"; emit MINUTES "$(run_minutes)"; emit RUNS "${t[2]}"
       ;;
     report) # tokens per role and model: ledger report [--all] [--by session]  (default: the current run)
+      collect_usage >/dev/null || true
       [[ -f "$LEDGER" ]] || { echo "no ledger yet"; return 0; }
       local run="" by="role"
       run="$(st_get run)"
@@ -318,11 +333,12 @@ cmd_ledger() {
         esac
       done
       local tbl
-      tbl="$(jq -rs --arg run "$run" --arg by "$by" '
+      tbl="$(jq -rs --arg run "$run" --arg by "$by" --arg priced "$(jq -r '.updated // "-"' "$PLUGIN_ROOT/scripts/prices.json")" '
         def tot: (.input_tokens // 0) + (.output_tokens // 0) + (.cache_creation_tokens // 0) + (.tokens // 0);
         def splitless: (.tokens != null and .input_tokens == null);
         def r2: . * 100 | round / 100;
         [.[] | select($run == "" or (.run | tostring) == $run)] as $e
+        | [$e[] | select(.agent != "orchestrator")] as $counted
         | ([$e[] | select(.cost_usd != null)] | length > 0) as $hascost
         | if ($e | length) == 0 then "no runs recorded"
           else
@@ -338,21 +354,26 @@ cmd_ledger() {
                 + (if $hascost then [([$g[].cost_usd // 0] | add | r2)] else [] end)
                 + [([$g[].duration_ms // 0] | add / 60000 | . * 10 | round / 10)]) | @tsv),
             (((if $by == "session" then ["TOTAL","-"] else ["TOTAL"] end)
-                + ["-", ($e | length), ([$e[] | select(.escalated)] | length),
-                   ([$e[].input_tokens // 0] | add), ([$e[].output_tokens // 0] | add), ([$e[].cache_creation_tokens // 0] | add),
-                   ([$e[] | tot] | add), ([$e[].cache_read_tokens // 0] | add)]
-                + (if $hascost then [([$e[].cost_usd // 0] | add | r2)] else [] end) + ["-"]) | @tsv),
+                + ["-", ($counted | length), ([$counted[] | select(.escalated)] | length),
+                   ([$counted[].input_tokens // 0] | add // 0), ([$counted[].output_tokens // 0] | add // 0), ([$counted[].cache_creation_tokens // 0] | add // 0),
+                   ([$counted[] | tot] | add // 0), ([$counted[].cache_read_tokens // 0] | add // 0)]
+                + (if $hascost then [([$counted[].cost_usd // 0] | add // 0 | r2)] else [] end) + ["-"]) | @tsv),
+            (if any($e[]; .cost_estimated) then "NOTE: cost is estimated from scripts/prices.json (\($priced)) and config.pricing" else empty end),
+            ([$e[] | select(.source == "transcript" and .cost_usd == null) | .model] | unique
+              | if length > 0 then "NOTE: no price for: \(join(", ")) (tokens are counted, cost is not)" else empty end),
+            (if any($e[]; .agent == "orchestrator") then "NOTE: orchestrator is the main session since the run began (it may include other chat); it is not counted in TOTAL or any budget" else empty end),
             (if any($e[]; splitless)
              then "NOTE: * in-session runs report a total only (no in/out/cache split). TOTAL = in + out + cache_new; CACHE_READ is not counted"
              else "NOTE: TOTAL = in + out + cache_new; CACHE_READ is not counted" end)
           end' "$LEDGER")"
       printf '%s\n' "$tbl" | grep -v '^NOTE: ' | column -t -s "$(printf '\t')"
       printf '%s\n' "$tbl" | sed -n 's/^NOTE: //p' ;;
-    *) die "usage: ledger add|total|report [--all] [--by role|session]" ;;
+    *) die "usage: ledger add|collect|total|report [--all] [--by role|session]" ;;
   esac
 }
 
 cmd_budget() {
+  collect_quietly
   local cap; cap="$(bcfg max_cost_usd)"
   if [[ "$cap" == "0" ]]; then emit REMAINING_USD ""; return 0; fi
   local t; read -r -a t <<<"$(ledger_totals)"
@@ -595,6 +616,7 @@ cmd_begin() {
   [[ -z "$maxs" || "$maxs" =~ ^[0-9]+$ ]] || die "--max-sessions must be a non-negative integer, got: $maxs"
   [[ -z "$rollout_opt" || "$rollout_opt" =~ ^L[123]$ ]] || die "--rollout must be L1, L2 or L3, got: $rollout_opt"
   mkdir -p "$HARNESS_DIR/sessions"
+  collect_quietly # before a new run replaces the state the queued entries belong to
   if [[ $newrun -eq 1 || ! -f "$STATE" ]]; then
     if ! is_trusted; then
       stop_decision "harness config is not trusted yet (it can run commands): review it with /wreck-it-ralph:trust, then start again" 5; return 0
@@ -642,7 +664,8 @@ cmd_begin() {
           --argjson max "${maxs:-$(cfg '.max_sessions // 100')}" \
       --argjson s0 "$(cat "$SESSION_FILE" 2>/dev/null || echo 0)" \
       --arg rollout "$rollout" --arg rb "$rbranch" --arg base "$base" \
-      '{run:$run, start_head:$head, ran:0, stuck:0, extra_task:"", max:$max, session:0, session_start:$s0, in_session:false,
+      --argjson headless "$([[ -n "${HARNESS_HEADLESS:-}" ]] && echo true || echo false)" \
+      '{headless:$headless, run:$run, start_head:$head, ran:0, stuck:0, extra_task:"", max:$max, session:0, session_start:$s0, in_session:false,
         rollout:$rollout, run_branch:$rb, base_branch:$base}' > "$STATE"
     ensure_all_ignores "$HARNESS_DIR" >&2 || true
     [[ -d "$WT_DIR" ]] && cmd_fanout cleanup
@@ -771,10 +794,15 @@ cmd_task() {
   entry="$(step_entry "$agent")"
   every="$(jq -r '.every // 1' <<<"$entry")"; when="$(jq -r '.when // "always"' <<<"$entry")"
   n="$(st_get session)"; target="$(st_get target)"; extra="$(st_get extra_task)"
-  if (( n % every != 0 )); then echo "SKIP: runs every $every sessions"; return 0; fi
+  if (( every > 1 )); then # due once N sessions have passed since it last succeeded, so a missed run is caught up
+    local last; last="$(jq -r --arg a "$agent" '.[$a] // 0' "$STEP_LAST" 2>/dev/null || echo 0)"
+    [[ "$last" =~ ^[0-9]+$ ]] && (( last <= n )) || last=0 # a restarted session count forgets old successes
+    if (( n - last < every )); then echo "SKIP: runs every $every sessions"; return 0; fi
+  fi
   if [[ "$agent" == contract || "$agent" == contract-review ]]; then
     [[ "$(st_get contract_step)" == "$agent" ]] || { echo "SKIP: no contract step is due (run: contract next)"; return 0; }
     local ct; ct="Harness session $n. Progress: $("$FL" stats). Target feature: $target. $(contract_task "$agent" "$target")"
+    mark_step "$agent" "$entry"
     timeout_calc
     [[ "$T_SECS" -gt 0 ]] && ct="$ct Time box: you have about $(( (T_SECS + 59) / 60 )) minutes of wall time ($T_SRC limit)."
     echo "$ct"; return 0
@@ -821,6 +849,7 @@ cmd_task() {
 You are an extension step '$agent' in a long-running agent harness (state in .harness/, see .harness/progress.md). Do your job on the work of this session.
 Rules: never edit .harness/feature_list.json and never run feature-list.sh pass/claim. If you find that a feature passed this session is actually broken, run: .harness/feature-list.sh fail <ID> \"<precise reason>\". To suggest follow-up work, file a proposal: .harness/backlog.sh propose --by $agent --reason \"...\" --file <payload.json> (payload: {\"add\":[{\"description\":...,\"steps\":[...]}]}). Append a short '$agent' entry with your findings to .harness/progress.md, commit any change you make, and leave git status clean. Finish with a 2-3 line summary."
   fi
+  mark_step "$agent" "$entry"
   timeout_calc
   if [[ "$T_SECS" -gt 0 ]]; then
     task="$task Time box: you have about $(( (T_SECS + 59) / 60 )) minutes of wall time ($T_SRC limit). If it is running out, commit what works, record the state in .harness/progress.md and stop; do not start new work or keep probing."
@@ -908,6 +937,7 @@ check_backlog_snapshot() {
 cmd_end() {
   local n limit stuck before after
   n="$(st_get session)"; limit="$(cfg '.stuck_limit // 3')"; stuck="$(st_get stuck)"
+  collect_quietly
   REVERTED=0; CAL_RESTORED=0
   if [[ "$(fanout_workers | jq length)" -gt 0 ]]; then cmd_fanout merge >/dev/null; fi   # a runner that skipped it
   check_backlog_snapshot
@@ -1018,6 +1048,11 @@ cmd_end() {
   emit STUCK "$stuck/$limit"
   local maxd lines large=0; maxd="$(bcfg max_diff_lines)"; lines="$(session_diff_lines)"
   emit DIFF_LINES "$lines"
+  local blind=""
+  if [[ "$(bcfg max_cost_usd)" != "0" && -f "$LEDGER" ]]; then
+    blind="$(jq -rs --argjson run "$(st_get run)" '[.[] | select(.run == $run and .source == "transcript" and .agent != "orchestrator" and .cost_usd == null) | .model] | unique | join(", ")' "$LEDGER" 2>/dev/null || true)"
+  fi
+  [[ -z "$blind" ]] || emit WARN "budget.max_cost_usd cannot see agents on a model without a price: $blind (add it to config.pricing)"
   if [[ "$maxd" != "0" && "$lines" -gt "$maxd" ]]; then
     large=1; emit WARN "session $n changed $lines lines (budget.max_diff_lines $maxd); review the commits"
   fi
@@ -1056,6 +1091,11 @@ cmd_note() { # agent status [text | stdin]
   n="$(st_get session)"; mkdir -p "$HARNESS_DIR/sessions"
   file="$HARNESS_DIR/sessions/$(printf '%03d' "${n:-0}")-notes.md"
   printf -- '- [%s] %s %s: %s\n' "$(date +%H:%M:%S)" "$agent" "$status" "$text" >> "$file"
+  if [[ "$status" != failed ]]; then # what "every: N" counts from (a skipped step waits too; a failed one is retried)
+    local last='{}'; [[ -f "$STEP_LAST" ]] && last="$(jq -c 'select(type == "object")' "$STEP_LAST" 2>/dev/null || echo '{}')"
+    [[ -n "$last" ]] || last='{}'
+    jq -c --arg a "$agent" --argjson n "${n:-0}" '.[$a] = $n' <<<"$last" > "$STEP_LAST.tmp.$$" && mv "$STEP_LAST.tmp.$$" "$STEP_LAST"
+  fi
   echo "noted"
 }
 
@@ -1185,6 +1225,8 @@ cmd_summary() {
   # Codes 4-7 mean `begin --new-run` refused to start: the lock and state may belong to another,
   # still running loop, so leave them (and last-run.md) alone.
   case "$code" in 4|5|6|7) echo "Run not started: $reason"; fire run_refused "reason=$reason" "code=$code" >&2; return 0 ;; esac
+  collect_quietly
+  [[ -f "$STATE" ]] && st_set run_ended true # later chat in this session is not part of the run
   start_head="$(st_get start_head)"
   local rollout rb base rollout_text=""
   rollout="$(st_get rollout)"; rb="$(st_get run_branch)"; base="$(st_get base_branch)"
@@ -1254,6 +1296,8 @@ case "$cmd" in
   trust)       cmd_trust "$@" ;;
   note)        cmd_note "$@" ;;
   ledger)      cmd_ledger "$@" ;;
+  progress)    "$PLUGIN_ROOT/scripts/harness-progress.sh" "$@" ;;
+  next)        exec "$PLUGIN_ROOT/scripts/harness-next.sh" "$@" ;;
   budget)      cmd_budget ;;
   timeout)     cmd_timeout "$@" ;;
   unlock)      cmd_unlock ;;

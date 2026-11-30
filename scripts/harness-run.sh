@@ -17,6 +17,7 @@ set -euo pipefail
 PLUGIN_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HARNESS_DIR="${HARNESS_DIR:-.harness}"
 export HARNESS_DIR
+export HARNESS_HEADLESS=1 # the usage hook stays out: this runner records usage from the CLI's own output
 CFG="$HARNESS_DIR/config.json"
 STEP="$PLUGIN_ROOT/scripts/harness-step.sh"
 
@@ -113,8 +114,14 @@ stop_run() { REASON="$1"; exit "$2"; } # reason, exit code
 
 
 # Probe the CLI once: a per-call spend cap needs --max-budget-usd.
-SUPPORTS_BUDGET=0
-"$CLAUDE_BIN" --help </dev/null 2>/dev/null | grep -q -- '--max-budget-usd' && SUPPORTS_BUDGET=1
+# and the flags that keep an agent's context to what it needs.
+SUPPORTS_BUDGET=0; SUPPORTS_SLIM=0
+HELP="$("$CLAUDE_BIN" --help </dev/null 2>/dev/null || true)"
+grep -q -- '--max-budget-usd' <<<"$HELP" && SUPPORTS_BUDGET=1
+if grep -q -- '--tools' <<<"$HELP" && grep -q -- '--disable-slash-commands' <<<"$HELP" && grep -q -- '--strict-mcp-config' <<<"$HELP"; then SUPPORTS_SLIM=1; fi
+
+# The built-in tools of a plugin agent, from the "tools:" line of its definition (MCP entries are not built-ins).
+builtin_tools() { sed -n '2,/^---$/s/^tools: *//p' "$1" | tr ',' '\n' | sed 's/^ *//; s/ *$//' | grep -v -e '^mcp__' -e '^$' | paste -sd, -; }
 
 cost_suffix() { jq -rn --arg c "${1:-0}" 'if (($c | tonumber? // 0) > 0) then " (cost $" + $c + ")" else "" end'; }
 
@@ -152,7 +159,7 @@ run_limited() { # seconds cmd args...
 
 # Run one pipeline step. Returns 0 ok, 1+ failed, 75 skipped (optional extension not available).
 run_agent() { # name task logfile
-  local name="$1" task="$2" logfile="$3" sys="" json="${3%.log}.json" rc=0 info type optional
+  local name="$1" task="$2" logfile="$3" sys="" json="${3%.log}.json" rc=0 info type optional tools=""
   info="$("$STEP" spawn-info "$name" 2>"$logfile")" || { log "   step '$name': $(cat "$logfile")"; return 127; }
   type="$(sed -n 's/^TYPE=//p' <<<"$info" | head -n1)"; optional="$(sed -n 's/^OPTIONAL=//p' <<<"$info" | head -n1)"
   local model; model="$(sed -n '1,/^---PROMPT---$/s/^MODEL=//p' <<<"$info" | head -n1)"; model="${model:-$MODEL}"
@@ -162,6 +169,7 @@ run_agent() { # name task logfile
     missing) echo "optional step '$name': agent not found" > "$logfile"; return 75 ;;
     wreck-it-ralph:*)
       local def; def="$(resolve_agent "${type#wreck-it-ralph:}")" || return 127
+      [[ "$def" == "$PLUGIN_ROOT/agents/"* ]] && tools="$(builtin_tools "$def")"
       sys="$(strip_frontmatter "$def")" ;;
     general-purpose) sys="$(sed '1,/^---PROMPT---$/d' <<<"$info")" ;;
     *) # another plugin's agent: let a headless session delegate to it (the plugin must be installed for this user)
@@ -174,6 +182,10 @@ $task" ;;
   [[ -n "$model" ]]   && args+=(--model "$model")
   [[ -n "$ALLOWED" ]] && args+=(--allowedTools "$ALLOWED")
   [[ -n "$MCP" && -f "$MCP" ]] && args+=(--mcp-config "$MCP")
+  if [[ $SUPPORTS_SLIM -eq 1 && -n "$tools" ]]; then # our own roles only; extensions and overrides keep everything
+    args+=(--tools "$tools" --disable-slash-commands)
+    [[ -n "$MCP" && -f "$MCP" ]] && args+=(--strict-mcp-config)
+  fi
   if [[ $SUPPORTS_BUDGET -eq 1 ]]; then
     local left; left="${BUDGET_LEFT:-$(sed -n 's/^REMAINING_USD=//p' <<<"$("$STEP" budget)")}"
     [[ -n "$left" ]] && args+=(--max-budget-usd "$left")
@@ -214,6 +226,10 @@ run_parallel_coders() { # session
   left="$(sed -n 's/^REMAINING_USD=//p' <<<"$("$STEP" budget)")"
   share=""; [[ -n "$left" ]] && share="$(jq -n --argjson l "$left" --argjson w "$workers" '$l / $w | . * 100 | floor / 100')"
   log "   ⇉ $workers coders in parallel (git worktrees)"
+  local info wmodel wesc
+  info="$("$STEP" spawn-info coder)"
+  wmodel="$(sed -n '1,/^---PROMPT---$/s/^MODEL=//p' <<<"$info" | head -n1)"; wmodel="${wmodel:-$MODEL}"
+  wesc="$(sed -n '1,/^---PROMPT---$/s/^ESCALATED=//p' <<<"$info" | head -n1)"
   while IFS= read -r line; do
     id="${line%% *}"; path="${line#* }"; abs="$(pwd)/$HARNESS_DIR/sessions/$(printf '%03d' "$n")-coder-$id.log"
     task="$("$STEP" fanout task "$id")"
@@ -223,7 +239,7 @@ run_parallel_coders() { # session
   done < <(sed -n 's/^WORKER=//p' <<<"$fo")
   for i in "${!pids[@]}"; do
     if wait "${pids[$i]}"; then log "   ✓ coder[${ids[$i]}] finished"; else log "   ✗ coder[${ids[$i]}] exited with an error (see log)"; fi
-    record_usage coder "$HARNESS_DIR/sessions/$(printf '%03d' "$n")-coder-${ids[$i]}.json"
+    record_usage coder "$HARNESS_DIR/sessions/$(printf '%03d' "$n")-coder-${ids[$i]}.json" "$wmodel" "$wesc"
   done
   local m; m="$("$STEP" fanout merge)"
   log "   ⇇ merged: $(kv MERGED "$m")$([[ -n "$(kv CONFLICTS "$m")" ]] && echo " | conflicts (retried later): $(kv CONFLICTS "$m")")"
@@ -275,6 +291,7 @@ while true; do
     rc=0; run_agent "$agent" "$task" "$logfile" || rc=$?
     if [[ $rc -eq 0 ]]; then
       log "   ✓ $agent finished"
+      "$STEP" note "$agent" ok "finished" >/dev/null 2>&1 || true # "every: N" counts from here
     elif [[ $rc -eq 75 ]]; then
       log "   - $agent skipped (optional extension not available)"
       "$STEP" note "$agent" skipped "optional extension not available" >/dev/null 2>&1 || true

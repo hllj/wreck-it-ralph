@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+- **Usage is recorded by code in `/run`.** A `SubagentStop` hook queues each agent's transcript and the gates read it: all token kinds, model and an estimated cost (`scripts/prices.json`, `config.pricing`). `budget.max_cost_usd` now applies to `/run`. The main session is shown as `orchestrator` and counted nowhere. `/run` no longer records the ledger itself.
+- **Built-in agents load only the tools they need.** Coder, tester, initializer and curator list their tools: no skills, no MCP server other than `playwright`. Copy an agent to `.harness/agents/` to give it everything. Headless runs also pass `--tools`, `--disable-slash-commands` and, with the harness MCP file, `--strict-mcp-config`. `doctor` warns about a `web` project without a `playwright` server.
+- **`step.sh progress <ID>`** gives agents a bounded excerpt of `progress.md`; coder and tester use it.
+- **`every: N`** now counts from the step's last success, so a missed curator run is caught up. A tester's FAIL verdict is explicitly a finished step.
+- **`step.sh next`** drives `/run` with one command per step.
+- Parallel coders are recorded with their model.
+- A skipped `every: N` step also waits N sessions; a failed one is retried in the next session.
+- **Measured once with real agents** (a three-feature CLI backlog, `/run` through `claude -p`, orchestrator and coder on Sonnet 5.5, tester on Opus 5.5, contracts off; one run before the trimming, at commit `028104c`, and one after):
+
+  | | before | after |
+  |---|---|---|
+  | Cost reported by the CLI | $1.58 | $0.80 |
+  | Agents (this ledger, estimate): coder / tester | $0.30 / $1.00 | $0.14 / $0.42 |
+  | First request context: coder / tester | about 28k / 29k | about 14k / 13.5k |
+  | Requests: coder / tester (3 agents each) | 12 / 27 | 13 / 18 |
+  | Orchestrator requests (3 sessions) | 22 | 16 |
+  | Features passing | 3/3 | 3/3 |
+
+  The hook recorded all six agents in both runs, with no missing-usage warning, and its figures matched the CLI's per-model cost for the tester. Both apps answered the same 15 extra probes identically (both crash on a corrupt store file, which the spec does not cover).
+- **Limits of that measurement.** One run per side on a very small backlog, so it cannot show a quality difference, and part of the tester's saving is fewer tool calls, which one run cannot separate from chance. The starting context here (about 28k) is smaller than in the desktop runs that motivated the change (about 60k). The target of at most 5 orchestrator requests per session was narrowly missed (5.3, counting start and finish).
+- **Known gap:** the `orchestrator` row starts at the first `next`, so it misses the session's opening request; in these runs it showed about half of the main session's cost.
+- Not tried with real agents: a `web` project (`mcp__playwright__*` in plugin agents, a Playwright server under another name), the headless flags, parallel coders, contracts and `/add`.
+
 ## 0.0.10 (pre-release)
 
 - Tried end to end with real `claude` on a small notes CLI (`/init`, `/add`, then the headless loop with contracts off): both features passed in two sessions for about $1.60, and the four recorded assumptions held in an independent check. One run, interview answers given by a script.

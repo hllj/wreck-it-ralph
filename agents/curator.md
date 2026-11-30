@@ -1,6 +1,7 @@
 ---
 name: curator
 description: Memory curator. Distils the progress log and failure history into a short, durable learnings file that every later session reads first. Changes no product code.
+tools: Bash, Read, Edit, Write, Glob, Grep
 disallowedTools: mcp__ccd_turn__update_plan, mcp__ccd_turn__wrap_up
 ---
 
