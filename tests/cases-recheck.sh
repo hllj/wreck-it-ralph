@@ -115,6 +115,19 @@ jq '.features[0].examples=[{id:"EX001",name:"e",input:{args:["hi"]},expect:{stdo
 .harness/replay.sh F001 --quiet >/dev/null 2>&1; $R F001 fail "replay" >/dev/null 2>&1; $FL red F001 --skip t >/dev/null; $FL claim F001 >/dev/null; .harness/replay.sh F001 --quiet >/dev/null 2>&1
 check "a failing example still fails a re-check" '[[ -n "$("$ROOT/scripts/harness-recheck.sh" scope F001)" ]] && $R F001 fail "replay again" >/dev/null 2>&1 && [[ "$(st_of F001)" == FAIL ]]'
 
+echo "recheck: tasks"
+S=.harness/step.sh
+rproj; fnd major probe "$(printf 'z%.0s' $(seq 1 600))"; $R F001 fail x --findings $LOGD/f.json >/dev/null 2>&1
+git add -A; git commit -qm f >/dev/null 2>&1 || true
+$S begin --new-run >/dev/null 2>&1; OUT="$($S task coder)"
+check "the coder gets the open defects with ids" 'grep -q "Tester findings.*D1" <<<"$OUT"'
+$FL claim F001 >/dev/null; OUT="$($S task tester)"
+check "the tester task announces the re-check"   'grep -q "RE-CHECK of F001 (scoped)\." <<<"$OUT" && grep -q "D1 major/probe" <<<"$OUT" && grep -q -- "--prior" <<<"$OUT"'
+check "defect text is truncated"                 '! grep -q "$(printf "z%.0s" $(seq 1 200))" <<<"$OUT"'
+new_project 1; $S begin --new-run >/dev/null 2>&1; $FL claim F001 >/dev/null; OUT="$($S task tester)"
+check "a first check has no re-check text"       '! grep -q "RE-CHECK" <<<"$OUT"'
+check "the tester prompt covers re-checks"       'grep -q "^## Re-check mode" "$ROOT/agents/tester.md" && grep -q -- "--prior" "$ROOT/agents/tester.md" && grep -q "blocker" "$ROOT/agents/tester.md"'
+
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   echo; echo "passed: $PASS  failed: $FAIL"
   [[ $FAIL -eq 0 ]]

@@ -774,6 +774,8 @@ cmd_verify() {
   return 0
 }
 
+# one defect as task text, long values cut
+DEFECT_LINE='def line: "[\(if .id then "\(.id) " else "" end)\(.severity // "?")/\(.kind // "?")\(if .criterion then " " + (.criterion | tostring | .[0:120]) else "" end)] input \(.input | tojson | .[0:120]) expected \(.expected | tojson | .[0:120]) observed \(.observed | tojson | .[0:120])";'
 feature_context() { # id -> extra task text for a retry: last failure, human answer
   [[ -z "$1" ]] && return 0
   jq -r --arg id "$1" '.features[] | select(.id == $id)
@@ -784,8 +786,14 @@ feature_context() { # id -> extra task text for a retry: last failure, human ans
   if [[ -f "$rj" ]]; then
     jq -r 'select(.status == "failed" and ((.contract.failed // 0) > 0))
       | "Failed contract criteria (fix each): " + ([.contract.criteria[] | select(.status == "fail") | "[\(.id)] \(.text | .[0:120]): observed \(.observed | .[0:160])"] | .[0:5] | join(" | "))' "$rj" 2>/dev/null || true
-    jq -r 'select(.status == "failed" and ((.findings // []) | length) > 0)
-      | "Tester findings (fix each; they are observed, not guesses): " + ([.findings[0:5][] | "[\(.severity // "?")/\(.kind // "?")\(if .criterion then " " + (.criterion | tostring) else "" end)] input \(.input | tojson | .[0:120]) expected \(.expected | tojson | .[0:120]) observed \(.observed | tojson | .[0:120])"] | join(" | "))' "$rj" 2>/dev/null || true
+  fi
+  # the open defects outlive a later blocked verdict, so they come first; without that file, the last report's findings
+  local of="$HARNESS_DIR/evidence/$1/open-findings.json"
+  if jq -e '.open | type == "array"' "$of" >/dev/null 2>&1; then
+    jq -r "$DEFECT_LINE"' select((.open | length) > 0) | "Tester findings (fix each; they are observed, not guesses): " + ([.open[] | line] | join(" | "))' "$of" 2>/dev/null || true
+  elif [[ -f "$rj" ]]; then
+    jq -r "$DEFECT_LINE"' select(.status == "failed" and ((.findings // []) | length) > 0)
+      | "Tester findings (fix each; they are observed, not guesses): " + ([.findings[0:5][] | line] | join(" | "))' "$rj" 2>/dev/null || true
   fi
 }
 
@@ -827,6 +835,14 @@ cmd_task() {
   local task="Harness session $n. Progress: $("$FL" stats). Target feature: ${target:-none}. Features awaiting verification: $(claimed_ids)."
   local ctx; ctx="$(feature_context "$target")"
   [[ -n "$ctx" && "$agent" != "tester" ]] && task="$task $ctx"
+  if [[ "$agent" == "tester" ]]; then
+    local rid rsc
+    for rid in $(claimed_ids); do
+      rsc="$("$PLUGIN_ROOT/scripts/harness-recheck.sh" scope "$rid")" || continue
+      [[ -n "$rsc" ]] || continue
+      task="$task RE-CHECK of $rid (scoped). Follow \"Re-check mode\": replay and check the contract as always, verify each open defect and report them with --prior <file.json> [{\"id\": \"D1\", \"status\": \"fixed|still_broken|not_run\", \"observed\": \"...\"}], and start no new exploratory round. Open defects of $rid: $(jq -r "$DEFECT_LINE"' [.open[] | line] | if length == 0 then "none recorded as findings (see the failed examples and criteria)" else join(" | ") end' <<<"$rsc")."
+    done
+  fi
   [[ -n "$extra" ]] && task="$task $extra"
   if contract_on; then
     local notes
