@@ -182,10 +182,15 @@ jq -n --arg id "$ID" --arg s "$status" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 } > "$DIR/report.md"
 
 case "$DECISION" in
-  pass) "$FL" pass "$ID" ;;
+  pass) "$FL" pass "$ID" && rm -f "$DIR/open-findings.json" ;;
   fail)
     bad="$(jq -r '[.criteria[]? | select(.status == "fail") | .id] | join(", ")' <<<"$contract")"
-    "$FL" fail "$ID" "$NOTE${bad:+ (failed contract criteria: $bad)}" ;;
+    # the open defects: what a re-check has to see fixed. Their hash goes into the attempt history, so an edited file is ignored.
+    jq -cn --arg spec "$("$FL" spec-hash "$ID")" --arg run "$("$HERE/harness-recheck.sh" runkey)" --argjson f "$FINDINGS" \
+      '($f | to_entries | map({id: "D\(.key + 1)"} + (.value | {kind, criterion, input, expected, observed, severity}))) as $open
+       | {spec: $spec, run: $run, next: (($open | length) + 1), open: $open, base: null}' > "$DIR/open-findings.json" \
+      || die "cannot record the open defects of $ID"
+    "$FL" fail "$ID" "$NOTE${bad:+ (failed contract criteria: $bad)}" "$(sha < "$DIR/open-findings.json")" ;;
   blocked) "$FL" blocked "$ID" "$NOTE" ;;
   inconclusive) "$FL" ask "$ID" "$NOTE" ;;
 esac
