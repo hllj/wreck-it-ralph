@@ -1,6 +1,6 @@
 # Thiết kế: đo đúng chi phí và cắt phần lãng phí
 
-Ngày 2026-11-30. Trạng thái: **đã duyệt (2026-11-30), chưa implement.**
+Ngày 2026-11-30. Trạng thái: **đã duyệt và implement (2026-11-30); chưa chạy với agent thật, chưa đo mức tiết kiệm.**
 
 ## Ý định và lý do
 
