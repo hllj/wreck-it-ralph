@@ -1,6 +1,6 @@
 # Thiết kế: kiểm lại có phạm vi
 
-Ngày 2026-11-30. Trạng thái: **chờ duyệt.**
+Ngày 2026-11-30. Trạng thái: **đã duyệt (2026-11-30), chưa implement.**
 
 ## Ý định và lý do
 
@@ -99,6 +99,7 @@ Lỗi mở mới sau một lần fail khi kiểm lại: lỗi `still_broken` cũ
 - Hồi quy mức `minor` không chặn.
 - Lần fail đầu có cả lỗi `minor` thì lần kiểm lại vẫn đòi sửa chúng, vì chúng đã được giao cho coder.
 - Một proposal cho mỗi verdict, không phải mỗi finding.
+- Thêm khi lập kế hoạch: hash của `open-findings.json` được ghi vào lịch sử attempt của feature. File bị sửa tay thì không khớp và feature được kiểm đầy đủ.
 
 ## Để người làm tự quyết
 
