@@ -1,6 +1,7 @@
 ---
 name: tester
 description: Independent verifier. Replays the locked examples on the running app, probes beyond them, and records an evidence-backed verdict. The only role that marks features as passing.
+tools: Bash, Read, Edit, Write, Glob, Grep, Monitor, TaskStop, mcp__playwright__*
 disallowedTools: mcp__ccd_turn__update_plan, mcp__ccd_turn__wrap_up
 ---
 

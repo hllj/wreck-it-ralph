@@ -111,6 +111,34 @@ check "headless exports the marker"                   'grep -q "^export HARNESS_
 check "/run no longer records the ledger itself"      '! grep -q "step.sh ledger add" "$ROOT/commands/run.md" && grep -q "recorded automatically" "$ROOT/commands/run.md"'
 check "plugin registers SubagentStop"                 'jq -e ".hooks.SubagentStop[0].hooks[0].command | test(\"usage-hook.sh\")" "$ROOT/hooks/hooks.json" >/dev/null'
 
+echo "cost: tool limits"
+CODER_TOOLS='tools: Bash, Read, Edit, Write, NotebookEdit, Glob, Grep, WebFetch, WebSearch, Monitor, TaskStop, mcp__playwright__*'
+check "coder and initializer list their tools" 'grep -qxF "$CODER_TOOLS" "$ROOT/agents/coder.md" && grep -qxF "$CODER_TOOLS" "$ROOT/agents/initializer.md"'
+check "tester lists its tools"                 'grep -qxF "tools: Bash, Read, Edit, Write, Glob, Grep, Monitor, TaskStop, mcp__playwright__*" "$ROOT/agents/tester.md"'
+check "curator lists its tools"                'grep -qxF "tools: Bash, Read, Edit, Write, Glob, Grep" "$ROOT/agents/curator.md"'
+args_of() { grep -- "$1 agent" "$LOGD/slim.log" | head -n1; } # the claude call whose system prompt is that role
+slim_run() { rm -f "$LOGD/slim.raw"; env "$@" FAKE_ARGS_LOG="$LOGD/slim.raw" .harness/run.sh --once >$LOGD/slim.out 2>&1; awk '/^-p /{if (r) print r; r=$0; next} {r=r " " $0} END {if (r) print r}' "$LOGD/slim.raw" > "$LOGD/slim.log"; }
+new_project 1
+slim_run FAKE_SLIM_FLAGS=1
+check "headless limits the coder's tools"      'args_of CODER | grep -q -- "--tools Bash,Read,Edit,Write,NotebookEdit,Glob,Grep,WebFetch,WebSearch,Monitor,TaskStop --disable-slash-commands"'
+check "headless limits the tester's tools"     'args_of TESTER | grep -q -- "--tools Bash,Read,Edit,Write,Glob,Grep,Monitor,TaskStop --disable-slash-commands"'
+check "no MCP file: user MCP is left alone"    '! args_of CODER | grep -q -- "--strict-mcp-config"'
+new_project 1; echo '{"mcpServers":{}}' > .harness/mcp.json; set_trusted_cfg '.mcp_config=".harness/mcp.json"'
+slim_run FAKE_SLIM_FLAGS=1
+check "with an MCP file only that one loads"   'args_of CODER | grep -q -- "--strict-mcp-config"'
+new_project 1
+slim_run FAKE_SLIM_FLAGS=
+check "an older CLI gets none of the flags"    '[[ -n "$(args_of CODER)" ]] && ! grep -qE -- "--tools |--disable-slash-commands|--strict-mcp-config" "$LOGD/slim.log"'
+new_project 1; mkdir -p .harness/agents; cp "$ROOT/agents/coder.md" .harness/agents/coder.md; set_trusted_cfg '.'
+slim_run FAKE_SLIM_FLAGS=1
+check "an overridden agent keeps every tool"   '[[ -n "$(args_of CODER)" ]] && ! args_of CODER | grep -q -- "--tools " && args_of TESTER | grep -q -- "--tools "'
+new_project 1; set_cfg '.preset="web"'; H0="$(mktemp -d)"
+check "doctor warns about a missing playwright server" 'HOME="$H0" out_has "no MCP server named playwright" .harness/doctor.sh'
+echo '{"mcpServers":{"playwright":{"command":"npx"}}}' > .mcp.json
+check "doctor is quiet once the project names it"      '! HOME="$H0" out_has "no MCP server named playwright" .harness/doctor.sh'
+rm .mcp.json; echo '{"mcpServers":{"playwright":{"command":"npx"}}}' > "$H0/.claude.json"
+check "doctor accepts a user-level server"             '! HOME="$H0" out_has "no MCP server named playwright" .harness/doctor.sh'
+
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   echo; echo "passed: $PASS  failed: $FAIL"
   [[ $FAIL -eq 0 ]]

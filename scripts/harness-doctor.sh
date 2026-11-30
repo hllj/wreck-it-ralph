@@ -82,6 +82,11 @@ case $rc in
   127) bad "wrappers point at a missing plugin copy: run /wreck-it-ralph:setup --refresh" ;;
   *) if [[ -x "$HARNESS_DIR/step.sh" ]]; then warn "config not trusted: review it with /wreck-it-ralph:trust"; else bad "wrappers missing: run /wreck-it-ralph:setup --refresh"; fi ;;
 esac
+if [[ "$(jq -r '.preset // ""' "$CFG" 2>/dev/null)" == web ]]; then # the agents' tool list names this server
+  found=0
+  for f in .mcp.json "$HOME/.claude.json"; do jq -e '.mcpServers.playwright' "$f" >/dev/null 2>&1 && found=1; done
+  [[ $found -eq 1 ]] || warn "no MCP server named playwright for /run: coder and tester only get browser tools from a server with that name"
+fi
 m="$(jq -r '.mcp_config // ""' "$CFG")"
 if [[ -n "$m" ]]; then if [[ -f "$m" ]]; then ok "MCP config $m"; else bad "mcp_config $m does not exist"; fi; fi
 

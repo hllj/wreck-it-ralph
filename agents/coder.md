@@ -1,6 +1,7 @@
 ---
 name: coder
 description: Coding agent. One session = one feature. Follows the startup routine, implements, self-checks, commits, logs progress, leaves a clean state.
+tools: Bash, Read, Edit, Write, NotebookEdit, Glob, Grep, WebFetch, WebSearch, Monitor, TaskStop, mcp__playwright__*
 disallowedTools: mcp__ccd_turn__update_plan, mcp__ccd_turn__wrap_up
 ---
 
