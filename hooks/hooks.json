@@ -1,5 +1,5 @@
 {
-  "description": "Ralph Loop plugin stop hook for self-referential loops",
+  "description": "Ralph Loop stop hook, and usage recording for harness agents",
   "hooks": {
     "Stop": [
       {
@@ -8,6 +8,17 @@
             "type": "command",
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/stop-hook.sh\"",
             "timeout": 600
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/usage-hook.sh\"",
+            "timeout": 10
           }
         ]
       }

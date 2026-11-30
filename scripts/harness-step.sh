@@ -281,6 +281,13 @@ ledger_cache_read() { # cache-read tokens of the current run (not part of TOKENS
 run_minutes() { local run; run="$(st_get run)"; if [[ -n "$run" ]]; then echo $(( ($(date +%s) - run) / 60 )); else echo 0; fi; }
 
 collect_usage() { "$PLUGIN_ROOT/scripts/harness-usage.sh" collect; } # queued agent transcripts -> ledger lines
+collect_quietly() { collect_usage >/dev/null 2>&1 || true; }               # never lets usage recording stop the loop
+mark_step() { # name entry: what the usage hook records for the agent that runs this step
+  [[ -f "$STATE" ]] || return 0
+  local role="$1" use; use="$(jq -r '.use // ""' <<<"$2")"
+  case "$use" in agent:*:*) ;; agent:*) role="${use#agent:}" ;; esac
+  st_set_s step_name "$1"; st_set step_escalated "$([[ -n "$(esc_flag "$role" "$2")" ]] && echo true || echo false)"
+}
 cmd_ledger() {
   local sub="${1:-}"; shift || true
   case "$sub" in
@@ -305,10 +312,12 @@ cmd_ledger() {
       ;;
     collect) collect_usage ;;
     total)
+      collect_quietly
       local t; read -r -a t <<<"$(ledger_totals)"
       emit COST "${t[0]}"; emit TOKENS "${t[1]}"; emit CACHE_READ "$(ledger_cache_read)"; emit MINUTES "$(run_minutes)"; emit RUNS "${t[2]}"
       ;;
     report) # tokens per role and model: ledger report [--all] [--by session]  (default: the current run)
+      collect_usage >/dev/null || true
       [[ -f "$LEDGER" ]] || { echo "no ledger yet"; return 0; }
       local run="" by="role"
       run="$(st_get run)"
@@ -360,6 +369,7 @@ cmd_ledger() {
 }
 
 cmd_budget() {
+  collect_quietly
   local cap; cap="$(bcfg max_cost_usd)"
   if [[ "$cap" == "0" ]]; then emit REMAINING_USD ""; return 0; fi
   local t; read -r -a t <<<"$(ledger_totals)"
@@ -602,6 +612,7 @@ cmd_begin() {
   [[ -z "$maxs" || "$maxs" =~ ^[0-9]+$ ]] || die "--max-sessions must be a non-negative integer, got: $maxs"
   [[ -z "$rollout_opt" || "$rollout_opt" =~ ^L[123]$ ]] || die "--rollout must be L1, L2 or L3, got: $rollout_opt"
   mkdir -p "$HARNESS_DIR/sessions"
+  collect_quietly # before a new run replaces the state the queued entries belong to
   if [[ $newrun -eq 1 || ! -f "$STATE" ]]; then
     if ! is_trusted; then
       stop_decision "harness config is not trusted yet (it can run commands): review it with /wreck-it-ralph:trust, then start again" 5; return 0
@@ -782,6 +793,7 @@ cmd_task() {
   if [[ "$agent" == contract || "$agent" == contract-review ]]; then
     [[ "$(st_get contract_step)" == "$agent" ]] || { echo "SKIP: no contract step is due (run: contract next)"; return 0; }
     local ct; ct="Harness session $n. Progress: $("$FL" stats). Target feature: $target. $(contract_task "$agent" "$target")"
+    mark_step "$agent" "$entry"
     timeout_calc
     [[ "$T_SECS" -gt 0 ]] && ct="$ct Time box: you have about $(( (T_SECS + 59) / 60 )) minutes of wall time ($T_SRC limit)."
     echo "$ct"; return 0
@@ -828,6 +840,7 @@ cmd_task() {
 You are an extension step '$agent' in a long-running agent harness (state in .harness/, see .harness/progress.md). Do your job on the work of this session.
 Rules: never edit .harness/feature_list.json and never run feature-list.sh pass/claim. If you find that a feature passed this session is actually broken, run: .harness/feature-list.sh fail <ID> \"<precise reason>\". To suggest follow-up work, file a proposal: .harness/backlog.sh propose --by $agent --reason \"...\" --file <payload.json> (payload: {\"add\":[{\"description\":...,\"steps\":[...]}]}). Append a short '$agent' entry with your findings to .harness/progress.md, commit any change you make, and leave git status clean. Finish with a 2-3 line summary."
   fi
+  mark_step "$agent" "$entry"
   timeout_calc
   if [[ "$T_SECS" -gt 0 ]]; then
     task="$task Time box: you have about $(( (T_SECS + 59) / 60 )) minutes of wall time ($T_SRC limit). If it is running out, commit what works, record the state in .harness/progress.md and stop; do not start new work or keep probing."
@@ -915,6 +928,7 @@ check_backlog_snapshot() {
 cmd_end() {
   local n limit stuck before after
   n="$(st_get session)"; limit="$(cfg '.stuck_limit // 3')"; stuck="$(st_get stuck)"
+  collect_quietly
   REVERTED=0; CAL_RESTORED=0
   if [[ "$(fanout_workers | jq length)" -gt 0 ]]; then cmd_fanout merge >/dev/null; fi   # a runner that skipped it
   check_backlog_snapshot
@@ -1192,6 +1206,8 @@ cmd_summary() {
   # Codes 4-7 mean `begin --new-run` refused to start: the lock and state may belong to another,
   # still running loop, so leave them (and last-run.md) alone.
   case "$code" in 4|5|6|7) echo "Run not started: $reason"; fire run_refused "reason=$reason" "code=$code" >&2; return 0 ;; esac
+  collect_quietly
+  [[ -f "$STATE" ]] && st_set run_ended true # later chat in this session is not part of the run
   start_head="$(st_get start_head)"
   local rollout rb base rollout_text=""
   rollout="$(st_get rollout)"; rb="$(st_get run_branch)"; base="$(st_get base_branch)"

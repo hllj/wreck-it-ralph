@@ -67,6 +67,50 @@ check "orchestrator is excluded from totals"  'out_has "^TOKENS=1654$" $S ledger
 check "report shows the orchestrator and says it is not counted" 'out_has "orchestrator" $S ledger report && out_has "not counted" $S ledger report'
 check "usage queue is git-ignored"            'grep -qxF usage-queue.jsonl .harness/.gitignore'
 
+echo "cost: SubagentStop hook"
+HOOKU="$ROOT/hooks/usage-hook.sh"
+hk() { # agent_type transcript [agent_id] [cwd]
+  jq -cn --arg c "${4:-$PWD}" --arg t "$1" --arg p "$2" --arg a "${3:-a9}" \
+    '{cwd:$c, session_id:"u1", agent_id:$a, agent_type:$t, agent_transcript_path:$p, transcript_path:$p, hook_event_name:"SubagentStop"}' | bash "$HOOKU"
+}
+q() { jq -cs --arg a "$1" 'map(select(.agent_id == $a))' .harness/usage-queue.jsonl 2>/dev/null || echo '[]'; }
+new_project 1; T="$LOGD/hook.jsonl"; fx_transcript "$T" claude-opus-5-5 # outside the project: begin refuses a dirty tree
+hk wreck-it-ralph:planner "$T" p1
+check "hook queues a harness agent outside a session" 'q p1 | jq -e --arg t "$T" ".[0] | .run==0 and .session==0 and .step==\"planner\" and .transcript==\$t and .session_uuid==\"u1\"" >/dev/null'
+hk general-purpose "$T" g0
+check "hook ignores other agents outside a session"   'q g0 | jq -e "length==0" >/dev/null'
+$S begin --new-run >/dev/null 2>&1; $S task coder >/dev/null
+hk wreck-it-ralph:coder "$T" c1
+check "hook uses the step of the open session"        'q c1 | jq -e ".[0] | .step==\"coder\" and .session==1 and .run>0 and .escalated==false" >/dev/null'
+hk general-purpose "$T" g1
+check "hook queues extension agents in a session"     'q g1 | jq -e ".[0].step==\"coder\"" >/dev/null'
+mkdir -p sub; hk wreck-it-ralph:coder "$T" c2 "$P/sub"
+check "hook finds the project from a subdirectory"    'q c2 | jq -e "length==1" >/dev/null'
+HARNESS_HEADLESS=1 hk wreck-it-ralph:coder "$T" h1
+check "hook is silent in headless runs"               'q h1 | jq -e "length==0" >/dev/null'
+check "hook survives garbage input"                   'echo "x" | bash "$HOOKU" >/dev/null 2>&1; [[ $? -eq 0 ]]'
+check "hook survives a corrupt state file"            'cp .harness/.step_state.json $LOGD/st; echo nope > .harness/.step_state.json; hk wreck-it-ralph:coder "$T" k1; rc=$?; cp $LOGD/st .harness/.step_state.json; [[ $rc -eq 0 ]] && q k1 | jq -e "length==1" >/dev/null'
+rm .harness/usage-queue.jsonl; hk wreck-it-ralph:coder "$T" c1
+$S end >/dev/null 2>&1
+check "end records usage without ledger add"          'line c1 | jq -e "length==1 and .[0].agent==\"coder\"" >/dev/null'
+$S summary x 0 >/dev/null 2>&1
+check "summary marks the run ended"                   '[[ "$(jq -r .run_ended .harness/.step_state.json)" == true ]]'
+P0="$(mktemp -d)"; cd "$P0"; git init -q; hk wreck-it-ralph:coder "$T" n1
+check "hook is silent without a harness"              '[[ ! -e "$P0/.harness" ]]'
+
+new_project 2; T="$LOGD/hook.jsonl"; fx_transcript "$T" claude-opus-5-5 # outside the project: begin refuses a dirty tree
+set_cfg '.budget.max_cost_usd=0.01'
+$S begin --new-run >/dev/null 2>&1; $S task coder >/dev/null; hk wreck-it-ralph:coder "$T" c1
+check "max_cost_usd counts estimated cost"            'out_has "^REMAINING_USD=0$" $S budget && $S end 2>/dev/null | grep -q "^CODE=10$"'
+FID="$(.harness/feature-list.sh next | cut -f1)"
+$S unlock >/dev/null; $S begin --new-run >/dev/null 2>&1; .harness/feature-list.sh fail "$FID" "broke" >/dev/null; $S task coder >/dev/null; hk wreck-it-ralph:coder "$T" e1
+check "an escalated step is queued as escalated"      'q e1 | jq -e ".[0].escalated==true" >/dev/null'
+$S end >/dev/null 2>&1
+
+check "headless exports the marker"                   'grep -q "^export HARNESS_HEADLESS=1" "$ROOT/scripts/harness-run.sh"'
+check "/run no longer records the ledger itself"      '! grep -q "step.sh ledger add" "$ROOT/commands/run.md" && grep -q "recorded automatically" "$ROOT/commands/run.md"'
+check "plugin registers SubagentStop"                 'jq -e ".hooks.SubagentStop[0].hooks[0].command | test(\"usage-hook.sh\")" "$ROOT/hooks/hooks.json" >/dev/null'
+
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   echo; echo "passed: $PASS  failed: $FAIL"
   [[ $FAIL -eq 0 ]]

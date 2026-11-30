@@ -17,6 +17,7 @@ set -euo pipefail
 PLUGIN_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HARNESS_DIR="${HARNESS_DIR:-.harness}"
 export HARNESS_DIR
+export HARNESS_HEADLESS=1 # the usage hook stays out: this runner records usage from the CLI's own output
 CFG="$HARNESS_DIR/config.json"
 STEP="$PLUGIN_ROOT/scripts/harness-step.sh"
 
