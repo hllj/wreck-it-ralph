@@ -139,6 +139,43 @@ check "doctor is quiet once the project names it"      '! HOME="$H0" out_has "no
 rm .mcp.json; echo '{"mcpServers":{"playwright":{"command":"npx"}}}' > "$H0/.claude.json"
 check "doctor accepts a user-level server"             '! HOME="$H0" out_has "no MCP server named playwright" .harness/doctor.sh'
 
+echo "cost: bounded progress reads"
+entry() { printf '## %s\n%s\n\n' "$1" "$2"; }
+new_project 1
+{ printf '# Progress log\n\n'; entry E1 "about F001 first"; entry E2 "F001 again"; entry E3 "F001 third"; entry E4 "only F0010 here"; entry E5 "other"; entry E6 "x"; entry E7 "y"; entry E8 "z"; } > .harness/progress.md
+OUT="$($S progress F001)"
+heads() { grep '^## ' <<<"$1" | tr '\n' ' '; }
+check "progress: newest three plus two about the feature, in file order" '[[ "$(heads "$OUT")" == "## E2 ## E3 ## E6 ## E7 ## E8 " ]]'
+check "progress without an id shows the newest three" '[[ "$(heads "$($S progress)")" == "## E6 ## E7 ## E8 " ]]'
+{ printf '# Progress log\n\n'; entry E1 "small"; entry BIG "$(head -c 20000 /dev/zero | tr '\0' a)"; } > .harness/progress.md
+check "progress is cut at 8192 bytes and says so" '[[ "$($S progress | wc -c)" -le 8192 ]] && out_has "cut: full log in .harness/progress.md" $S progress'
+printf '# Progress log\n\nplain notes only\n' > .harness/progress.md
+check "progress prints a log without entries"     'out_has "plain notes only" $S progress'
+rm .harness/progress.md
+check "progress copes with no log"                '$S progress F001 >/dev/null 2>&1'
+check "coder and tester use the bounded read"     'grep -q "step.sh progress" "$ROOT/agents/coder.md" && grep -q "step.sh progress" "$ROOT/agents/tester.md"'
+
+echo "cost: every counts from the last success"
+new_project 1
+set_trusted_cfg '.pipeline = [{agent:"coder"}, {agent:"curator", every:3, blocking:false}]'
+at() { jq --argjson n "$1" '.session = $n | .target = "F001"' .harness/.step_state.json > .harness/st && mv .harness/st .harness/.step_state.json; $S task curator; }
+$S begin --new-run >/dev/null 2>&1
+check "not due before N sessions"              '[[ "$(at 2)" == "SKIP: runs every 3 sessions" ]]'
+check "a missed run is caught up"              '[[ "$(at 4)" != SKIP:* ]]'
+$S note curator failed x >/dev/null
+check "a failed note does not count"           '[[ "$(at 4)" != SKIP:* ]]'
+$S note curator ok x >/dev/null
+check "after a success it waits N sessions"    '[[ "$(at 5)" == SKIP:* && "$(at 6)" == SKIP:* && "$(at 7)" != SKIP:* ]]'
+check "an empty success marker is repaired"    ': > .harness/.step_last.json; $S note curator ok x >/dev/null 2>&1 && jq -e ".curator" .harness/.step_last.json >/dev/null'
+check "the success marker is git-ignored"      'grep -qxF .step_last.json .harness/.gitignore'
+new_project 1; set_trusted_cfg '.pipeline = [{agent:"coder"}, {agent:"curator", every:1, blocking:false}]'
+.harness/run.sh --once >$LOGD/ev.log 2>&1
+check "headless records a successful step"     'jq -e ".curator == 1" .harness/.step_last.json >/dev/null'
+tagged_project_cost() { new_project 2; jq '.features[0].tags=["a"] | .features[1].tags=["b"]' .harness/feature_list.json > .harness/x && mv .harness/x .harness/feature_list.json; .harness/feature-list.sh lock >/dev/null; set_trusted_cfg '.parallel.max_workers = 2'; }
+tagged_project_cost; .harness/run.sh --once >$LOGD/par.log 2>&1
+check "parallel coders are recorded with their model" 'jq -es "[.[] | select(.agent==\"coder\")] | length == 2 and all(.[]; .model == \"sonnet\")" .harness/ledger.jsonl >/dev/null'
+check "/run treats a FAIL verdict as a finished step" 'grep -q "FAIL verdict did its job" "$ROOT/commands/run.md"'
+
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   echo; echo "passed: $PASS  failed: $FAIL"
   [[ $FAIL -eq 0 ]]

@@ -226,6 +226,10 @@ run_parallel_coders() { # session
   left="$(sed -n 's/^REMAINING_USD=//p' <<<"$("$STEP" budget)")"
   share=""; [[ -n "$left" ]] && share="$(jq -n --argjson l "$left" --argjson w "$workers" '$l / $w | . * 100 | floor / 100')"
   log "   ⇉ $workers coders in parallel (git worktrees)"
+  local info wmodel wesc
+  info="$("$STEP" spawn-info coder)"
+  wmodel="$(sed -n '1,/^---PROMPT---$/s/^MODEL=//p' <<<"$info" | head -n1)"; wmodel="${wmodel:-$MODEL}"
+  wesc="$(sed -n '1,/^---PROMPT---$/s/^ESCALATED=//p' <<<"$info" | head -n1)"
   while IFS= read -r line; do
     id="${line%% *}"; path="${line#* }"; abs="$(pwd)/$HARNESS_DIR/sessions/$(printf '%03d' "$n")-coder-$id.log"
     task="$("$STEP" fanout task "$id")"
@@ -235,7 +239,7 @@ run_parallel_coders() { # session
   done < <(sed -n 's/^WORKER=//p' <<<"$fo")
   for i in "${!pids[@]}"; do
     if wait "${pids[$i]}"; then log "   ✓ coder[${ids[$i]}] finished"; else log "   ✗ coder[${ids[$i]}] exited with an error (see log)"; fi
-    record_usage coder "$HARNESS_DIR/sessions/$(printf '%03d' "$n")-coder-${ids[$i]}.json"
+    record_usage coder "$HARNESS_DIR/sessions/$(printf '%03d' "$n")-coder-${ids[$i]}.json" "$wmodel" "$wesc"
   done
   local m; m="$("$STEP" fanout merge)"
   log "   ⇇ merged: $(kv MERGED "$m")$([[ -n "$(kv CONFLICTS "$m")" ]] && echo " | conflicts (retried later): $(kv CONFLICTS "$m")")"
@@ -287,6 +291,7 @@ while true; do
     rc=0; run_agent "$agent" "$task" "$logfile" || rc=$?
     if [[ $rc -eq 0 ]]; then
       log "   ✓ $agent finished"
+      "$STEP" note "$agent" ok "finished" >/dev/null 2>&1 || true # "every: N" counts from here
     elif [[ $rc -eq 75 ]]; then
       log "   - $agent skipped (optional extension not available)"
       "$STEP" note "$agent" skipped "optional extension not available" >/dev/null 2>&1 || true

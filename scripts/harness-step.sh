@@ -28,6 +28,7 @@
 #                                interactive: the orchestrator passes the usage the Agent tool reported)
 #   ledger report [--all] [--by session]   tokens (in, out, cache, total), escalations and, when known, cost per role and model
 #   ledger total                 TOKENS= (in + out + cache creation; cache reads excluded), CACHE_READ=, COST=, MINUTES=, RUNS=
+#   progress [<ID>]              the recent progress.md entries and the ones about <ID> (at most 8192 bytes)
 #   budget                       REMAINING_USD= (empty when no cost cap) for the current run
 #   verify                       run gate-owned verify commands for claimed features (also run
 #                                automatically before the tester and at `end`); failures -> `fail`
@@ -55,6 +56,7 @@ CFG="$HARNESS_DIR/config.json"
 FL="$PLUGIN_ROOT/scripts/feature-list.sh"
 STATE="$HARNESS_DIR/.step_state.json"
 SESSION_FILE="$HARNESS_DIR/session_count"
+STEP_LAST="$HARNESS_DIR/.step_last.json" # session of each step's last successful run
 # shellcheck source=harness-ignores.sh
 source "$PLUGIN_ROOT/scripts/harness-ignores.sh"
 # shellcheck source=harness-lib.sh
@@ -789,7 +791,11 @@ cmd_task() {
   entry="$(step_entry "$agent")"
   every="$(jq -r '.every // 1' <<<"$entry")"; when="$(jq -r '.when // "always"' <<<"$entry")"
   n="$(st_get session)"; target="$(st_get target)"; extra="$(st_get extra_task)"
-  if (( n % every != 0 )); then echo "SKIP: runs every $every sessions"; return 0; fi
+  if (( every > 1 )); then # due once N sessions have passed since it last succeeded, so a missed run is caught up
+    local last; last="$(jq -r --arg a "$agent" '.[$a] // 0' "$STEP_LAST" 2>/dev/null || echo 0)"
+    [[ "$last" =~ ^[0-9]+$ ]] && (( last <= n )) || last=0 # a restarted session count forgets old successes
+    if (( n - last < every )); then echo "SKIP: runs every $every sessions"; return 0; fi
+  fi
   if [[ "$agent" == contract || "$agent" == contract-review ]]; then
     [[ "$(st_get contract_step)" == "$agent" ]] || { echo "SKIP: no contract step is due (run: contract next)"; return 0; }
     local ct; ct="Harness session $n. Progress: $("$FL" stats). Target feature: $target. $(contract_task "$agent" "$target")"
@@ -1077,6 +1083,11 @@ cmd_note() { # agent status [text | stdin]
   n="$(st_get session)"; mkdir -p "$HARNESS_DIR/sessions"
   file="$HARNESS_DIR/sessions/$(printf '%03d' "${n:-0}")-notes.md"
   printf -- '- [%s] %s %s: %s\n' "$(date +%H:%M:%S)" "$agent" "$status" "$text" >> "$file"
+  if [[ "$status" == ok ]]; then # what "every: N" counts from
+    local last='{}'; [[ -f "$STEP_LAST" ]] && last="$(jq -c 'select(type == "object")' "$STEP_LAST" 2>/dev/null || echo '{}')"
+    [[ -n "$last" ]] || last='{}'
+    jq -c --arg a "$agent" --argjson n "${n:-0}" '.[$a] = $n' <<<"$last" > "$STEP_LAST.tmp.$$" && mv "$STEP_LAST.tmp.$$" "$STEP_LAST"
+  fi
   echo "noted"
 }
 
@@ -1277,6 +1288,7 @@ case "$cmd" in
   trust)       cmd_trust "$@" ;;
   note)        cmd_note "$@" ;;
   ledger)      cmd_ledger "$@" ;;
+  progress)    "$PLUGIN_ROOT/scripts/harness-progress.sh" "$@" ;;
   budget)      cmd_budget ;;
   timeout)     cmd_timeout "$@" ;;
   unlock)      cmd_unlock ;;
