@@ -2,7 +2,7 @@
 
 [English](README.md) · **Tiếng Việt**
 
-> **Trạng thái: 0.0.9, bản pre-release.** Harness đã được kiểm bằng bộ test của chính nó (`bash tests/run-tests.sh`) và một lần chạy end-to-end nhỏ (một API Python, hai session, ba feature). Có thể còn lỗi vặt; hãy đọc mục [Giới hạn đã biết](#giới-hạn-đã-biết) trước khi dựa vào nó. Số phiên bản nội bộ trước đây (3.x) đã được đặt lại về 0.0.1; xem `CHANGELOG.md`.
+> **Trạng thái: 0.0.10, bản pre-release.** Harness đã được kiểm bằng bộ test của chính nó (`bash tests/run-tests.sh`) và vài lần chạy end-to-end nhỏ với agent thật (một API Python và các công cụ dòng lệnh nhỏ). Có thể còn lỗi vặt; hãy đọc mục [Giới hạn đã biết](#giới-hạn-đã-biết) trước khi dựa vào nó. Số phiên bản nội bộ trước đây (3.x) đã được đặt lại về 0.0.1; xem `CHANGELOG.md`.
 >
 > Đây là bản dịch tiếng Việt của `README.md`. Nếu hai bản khác nhau, bản tiếng Anh là bản chuẩn.
 
@@ -91,6 +91,8 @@ claude plugin uninstall wreck-it-ralph@wreck-it-ralph
 
 Sau khi cập nhật, chạy `/wreck-it-ralph:setup --refresh` trong từng dự án. `/wreck-it-ralph:run` cũng tự làm khi bắt đầu, để các wrapper `.harness/*.sh` trỏ tới bản mới. Gỡ plugin không xoá thư mục `.harness/` của dự án.
 
+> Nâng cấp lên 0.0.10: chạy `/wreck-it-ralph:setup --refresh` (thêm wrapper `contract.sh`). Không cần đổi config; config không có khối `contract` thì sprint contract vẫn tắt.
+
 > Nâng cấp từ `wreck-it-ralph-loop` 2.x:
 > - Lệnh nay ngắn hơn (`/wreck-it-ralph:run` thay cho `/wreck-it-ralph-loop:harness-run`).
 > - Các thư mục `.harness/` có sẵn vẫn chạy như cũ.
@@ -139,7 +141,7 @@ begin gate ─▶ coder (mới) ─▶ verify gate ─▶ tester (mới) ─▶ 
 | Thành phần | Vai trò |
 |---|---|
 | **initializer** (`agents/initializer.md`) | Chạy một lần. Viết `feature_list.json` (tất cả `todo`), `init.sh`, `progress.md`. Không implement gì. |
-| **planner** (`agents/planner.md`) | Chạy từ `/add`. Chia yêu cầu thành feature có `steps`, `verify`, `depends_on`, `tags` và nộp thành một proposal. Không implement và không duyệt gì. |
+| **planner** (`agents/planner.md`) | Chạy từ `/add`. Chia yêu cầu thành feature có `steps`, `verify`, `depends_on`, `tags` và nộp thành một proposal, sau khi rà những chỗ yêu cầu để ngỏ (hỏi bạn, hoặc ghi vào `assumptions`). Không implement và không duyệt gì. |
 | **coder** (`agents/coder.md`) | Một feature mỗi session. Làm theo quy trình khởi động (progress, git log, `init.sh` + smoke test, hỏng thì sửa trước), implement, chạy lệnh verify, **claim**, commit, ghi log. Có thể `ask` người hoặc đề xuất tách feature thay vì đoán. |
 | **verify gate** (`step.sh verify`) | Chạy `verify_static` (từ config) và các lệnh `verify` của feature **trong gate, không phải trong agent**. Nếu một lệnh fail, feature fail và tester bị bỏ qua. Log nằm ở `.harness/sessions/NNN-verify-<ID>.log`. |
 | **curator** (`agents/curator.md`) | Mỗi 10 session (pipeline mặc định), chắt lọc `progress.md` và lịch sử lỗi thành `.harness/learnings.md`: lệnh chạy được, quy ước, cách tiếp cận đã thất bại, và các quyết định. Mọi agent đọc nó đầu tiên. |
@@ -156,8 +158,12 @@ begin gate ─▶ coder (mới) ─▶ verify gate ─▶ tester (mới) ─▶ 
 { "id": "F012", "category": "functional", "priority": 12,
   "description": "Export a list as CSV", "steps": ["Open a list", "Click Export", "The CSV has one row per item"],
   "verify": ["npm test -- -t 'csv export'"], "depends_on": ["F004"], "tags": ["export"],
+  "assumptions": ["An empty list exports the header row only"],
   "status": "todo", "passes": false, "attempts": [] }
 ```
+
+- **Assumptions** (tùy chọn) là những lựa chọn về hành vi mà chưa ai hỏi bạn. Planner rà đầu vào sai, dữ liệu đang có, thao tác phá huỷ, đầu ra, giá trị mặc định, chạy lặp lại và phạm vi, rồi ghi lại điều nó tự quyết. Bạn thấy chúng trước khi duyệt; chúng được khoá cùng spec; coder làm theo và tester đánh fail hành vi trái giả định. Muốn đổi thì duyệt một `amend` thay danh sách. Feature do `/init` viết không có trường này.
+- **`.harness/GOAL.md`** ghi mục tiêu, người dùng, phạm vi, ràng buộc và các quyết định. File không bị khoá, bạn sửa giữa các session (`.harness/backlog.sh goal "<lý do>"` để commit); thay đổi trong lúc chạy session bị khôi phục.
 
 - **Trạng thái**: `todo`, `claimed`, `passing`, `failing`, `needs_human` hoặc `dropped`.
   - Agent chỉ đổi trạng thái qua `.harness/feature-list.sh claim|pass|fail|ask`.
@@ -168,7 +174,11 @@ begin gate ─▶ coder (mới) ─▶ verify gate ─▶ tester (mới) ─▶ 
   - `.harness/backlog.sh propose` (planner dùng, hoặc coder dùng để tách feature) ghi payload `add` / `amend` / `drop` vào `.harness/proposals.json`.
   - Người duyệt bằng `/wreck-it-ralph:backlog approve`: lệnh này kiểm tra kết quả, khoá lại spec và chỉ commit các file của harness.
   - Việc duyệt bị từ chối khi đang có session chạy. Nếu vẫn xảy ra (ví dụ agent sửa trực tiếp file khoá) thì bị hoàn tác ở `end`. Proposal được nộp trong session vẫn được giữ.
-- **Amend một feature** đổi description, steps hoặc lệnh verify của nó và mở lại, kể cả khi nó đã pass.
+- **Amend một feature** đổi description, steps, lệnh verify, examples hoặc assumptions của nó và mở lại, kể cả khi nó đã pass.
+
+### Sprint contract (thử nghiệm)
+
+Mặc định tắt. Khi `contract.mode` là `auto` (feature có ít nhất `min_steps` step, hoặc `"contract": true`) hoặc `all`, session trước hết để coder đề xuất các tiêu chí sẽ chấm feature và tester, trong ngữ cảnh mới, review chúng; sau đó mới implement, và tester báo kết quả từng tiêu chí. Contract chỉ thêm kiểm tra vào spec đã khoá. Ở lần đo duy nhất (CLI bốn feature, mỗi chế độ hai lần), `all` tốn khoảng 4,4 lần `off`, cả hai đạt cùng bộ kiểm thử ẩn, và contract đã duyệt không mở lại được. Xem `docs/ROADMAP-v5-contract.md`.
 
 ### Chuyển cho người thay vì quay vòng
 
@@ -302,7 +312,8 @@ Gate dùng nó ở ba chỗ: một run mới từ chối bắt đầu (mã 13) n
 
 ### Giới hạn đã biết
 
-- **Pre-release.** Một lần chạy end-to-end với agent thật trên một API Python nhỏ; ngoài ra không có gì. Các lệnh `jest`, `vitest`, `nyc` và toàn bộ đường Go (chỉ kiểm với profile viết tay) chưa chạy trên dự án thật. Các cơ chế mới (tester read-only, calibration, findings) mới được kiểm bằng test script, chưa chạy với `claude` thật.
+- **Pre-release.** Mới có vài lần chạy end-to-end nhỏ với agent thật. Các lệnh `jest`, `vitest`, `nyc` và toàn bộ đường Go (chỉ kiểm với profile viết tay) chưa chạy trên dự án thật. Các cơ chế mới (tester read-only, calibration, findings) mới được kiểm bằng test script, chưa chạy với `claude` thật.
+- **`/init` kém cẩn thận hơn `/add`.** Feature của nó không có assumptions, nên câu hỏi còn ngỏ (ví dụ dữ liệu đang có sẽ ra sao) có thể lọt, và câu hỏi "Finalize" rút gọn nội dung sẽ khoá: hãy đọc `.harness/` trước khi trả lời. Các giới hạn còn lại ở mục 0.0.10 trong `CHANGELOG.md`.
 - **Replay** chỉ hỗ trợ `http` và `cli`; không có adapter Playwright, nên dự án `web` chỉ được kiểm ở mức endpoint. Adapter `http` luôn gửi JSON, nên không gửi được body sai định dạng (`raw_body` chưa được làm).
 - **Coverage tính theo session.** Khi nhiều feature được xác minh trong một batch, hoặc các coder chạy song song, gate không quy được một regression cho một feature và fail tất cả.
 - **Mutation testing** và việc tự động kiểm test không có assertion chưa được làm. Xem `docs/ROADMAP-v4-testing.md`.
@@ -511,6 +522,7 @@ Skill `loop-design` đi kèm dạy Claude cách thiết lập và tinh chỉnh m
   "tester": { "read_only": true, "allow_paths": [] },
   "calibration": { "enabled": true, "max_false_positive_rate": 0 },
   "replay": { "adapter": "", "base_url": "http://127.0.0.1:3000", "command": "", "timeout_seconds": 30 },
+  "contract": { "mode": "off", "max_rounds": 2, "min_steps": 3, "require_review": true },
   "coverage": { "tool": "", "cmd": "", "format": "coveragepy", "runner": "", "branch": true, "omit": [], "max_gaps": 50, "mode": "report",
                 "ratchet": { "enabled": true, "scope": ["repository", "changed_files"], "allow_new_files": true, "tolerance": 0 } }
 }
@@ -521,6 +533,7 @@ Skill `loop-design` đi kèm dạy Claude cách thiết lập và tinh chỉnh m
 - **`when`:** `always`, `claimed` hoặc `failing`. Verify gate chạy trước bước `claimed` đầu tiên.
 - **Không có tester:** nếu pipeline không có `tester`, các claim vượt qua verify gate được chấp nhận là pass.
 - **`tester`:** `read_only` (mặc định true) bật bảo vệ cây sản phẩm, `allow_paths` liệt kê đường dẫn nó bỏ qua. **`calibration`:** `enabled` (mặc định true) chạy các case đáp án biết trước ở đầu một run, `max_false_positive_rate` là ngưỡng cho `calibrate.sh report --check`.
+- **`contract`:** sprint contract thử nghiệm; `mode` là `off`, `auto` hoặc `all`. `contract.proposer_model` và `reviewer_model` đặt model cho hai bước.
 - **`replay`:** `adapter` là `http` hoặc `cli` (mặc định theo preset: `api` và `web` dùng `http`, `cli` dùng `cli`); `base_url` (hoặc biến môi trường `BASE_URL`) là app đang chạy; `command` là file thực thi cho adapter `cli`.
 - **`coverage`:** `tool` tự phát hiện (`go.mod` → go, `package.json` → node, dấu hiệu Python → python); `cmd` và `format` thay runner có sẵn; `runner` chọn vitest, jest, c8 hoặc nyc; `omit` nhận glob; `mode` là `report` hoặc `gate`.
 

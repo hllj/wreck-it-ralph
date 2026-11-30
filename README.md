@@ -2,7 +2,7 @@
 
 **English** · [Tiếng Việt](README.vi.md)
 
-> **Status: 0.0.9, a pre-release.** The harness has been exercised by its own test suite (`bash tests/run-tests.sh`) and by one small end-to-end run (a Python API, two sessions, three features). Expect rough edges, and read [Known limits](#known-limits) before relying on it. Earlier internal numbering (3.x) was reset to 0.0.1; see `CHANGELOG.md`.
+> **Status: 0.0.10, a pre-release.** The harness has been exercised by its own test suite (`bash tests/run-tests.sh`) and by a few small end-to-end runs with real agents (a Python API and small command-line tools). Expect rough edges, and read [Known limits](#known-limits) before relying on it. Earlier internal numbering (3.x) was reset to 0.0.1; see `CHANGELOG.md`.
 
 A Claude Code plugin for building software **gradually, over many sessions**, by combining three ideas:
 
@@ -89,6 +89,8 @@ claude plugin uninstall wreck-it-ralph@wreck-it-ralph
 
 After an update, run `/wreck-it-ralph:setup --refresh` in each project. `/wreck-it-ralph:run` also does this when it starts, so the `.harness/*.sh` wrappers point at the new copy. Uninstalling leaves each project's `.harness/` folder in place.
 
+> Upgrading to 0.0.10: run `/wreck-it-ralph:setup --refresh` (it adds the `contract.sh` wrapper). No config change is needed; a config without a `contract` block keeps sprint contracts off.
+
 > Upgrading from `wreck-it-ralph-loop` 2.x:
 > - Commands are now shorter (`/wreck-it-ralph:run` instead of `/wreck-it-ralph-loop:harness-run`).
 > - Existing `.harness/` folders keep working unchanged.
@@ -137,7 +139,7 @@ begin gate ─▶ coder (fresh) ─▶ verify gate ─▶ tester (fresh) ─▶ 
 | Piece | Role |
 |---|---|
 | **initializer** (`agents/initializer.md`) | Runs once. Writes `feature_list.json` (all `todo`), `init.sh`, `progress.md`. Implements nothing. |
-| **planner** (`agents/planner.md`) | Runs from `/add`. Decomposes a request into features with `steps`, `verify`, `depends_on`, `tags`, and files them as one proposal. Implements and approves nothing. |
+| **planner** (`agents/planner.md`) | Runs from `/add`. Decomposes a request into features with `steps`, `verify`, `depends_on`, `tags`, and files them as one proposal, after sweeping what the request leaves open (asked, or recorded as `assumptions`). Implements and approves nothing. |
 | **coder** (`agents/coder.md`) | One feature per session. Follows the startup routine (progress, git log, `init.sh` + smoke test, fix breakage first), implements, runs the verify commands, **claims**, commits, logs. It can `ask` a human or propose a split instead of guessing. |
 | **verify gate** (`step.sh verify`) | Runs `verify_static` (from config) and the feature's `verify` commands **in the gate, not in an agent**. If any of them fails, the feature fails and the tester is skipped. Logs go to `.harness/sessions/NNN-verify-<ID>.log`. |
 | **curator** (`agents/curator.md`) | Every 10 sessions (default pipeline), distils `progress.md` and the failure history into `.harness/learnings.md`: commands that work, conventions, approaches that failed, and decisions. Every agent reads it first. |
@@ -154,8 +156,12 @@ begin gate ─▶ coder (fresh) ─▶ verify gate ─▶ tester (fresh) ─▶ 
 { "id": "F012", "category": "functional", "priority": 12,
   "description": "Export a list as CSV", "steps": ["Open a list", "Click Export", "The CSV has one row per item"],
   "verify": ["npm test -- -t 'csv export'"], "depends_on": ["F004"], "tags": ["export"],
+  "assumptions": ["An empty list exports the header row only"],
   "status": "todo", "passes": false, "attempts": [] }
 ```
+
+- **Assumptions** (optional) are the behaviour choices nobody asked you about. The planner sweeps invalid input, existing data, destructive actions, output, defaults, repeated runs and scope, and records what it decided alone. You see them before approving; they are locked with the spec; the coder builds to them and the tester fails behaviour that contradicts one. To change one, approve an `amend` that replaces the list. Features written by `/init` have none.
+- **`.harness/GOAL.md`** holds your goal, users, scope, constraints and decisions. It is not locked and is yours to edit between sessions (`.harness/backlog.sh goal "<reason>"` commits it); changes made during a session are restored.
 
 - **Status**: `todo`, `claimed`, `passing`, `failing`, `needs_human` or `dropped`.
   - Agents change status only through `.harness/feature-list.sh claim|pass|fail|ask`.
@@ -166,7 +172,11 @@ begin gate ─▶ coder (fresh) ─▶ verify gate ─▶ tester (fresh) ─▶ 
   - `.harness/backlog.sh propose` (used by the planner, or by the coder for a split) records an `add` / `amend` / `drop` payload in `.harness/proposals.json`.
   - A human approves it with `/wreck-it-ralph:backlog approve`, which validates the result, re-locks the spec and commits only the harness files.
   - Approvals are refused while a session is running. One made anyway (for example by an agent editing the lock directly) is undone at `end`. Proposals filed during the session are kept.
-- **Amending a feature** changes its description, steps or verify commands and re-opens it, even if it already passed.
+- **Amending a feature** changes its description, steps, verify commands, examples or assumptions and re-opens it, even if it already passed.
+
+### Sprint contracts (experimental)
+
+Off by default. With `contract.mode` `auto` (features with at least `min_steps` steps, or `"contract": true`) or `all`, a session first has the coder propose the checks a feature will be judged by and the tester, in a fresh context, review them; only then is it implemented, and the tester reports every criterion. A contract only adds checks to the locked spec. In the one measurement (a four-feature CLI, two runs each) `all` cost about 4.4 times as much as `off`, both passed the same hidden checks, and an approved contract cannot be reopened. See `docs/ROADMAP-v5-contract.md` (Vietnamese).
 
 ### Escalation instead of spinning
 
@@ -300,7 +310,8 @@ What this does not measure yet: the tester's own judgement (the LLM part). Its f
 
 ### Known limits
 
-- **Pre-release.** One end-to-end run with real agents on a small Python API; nothing else. The `jest`, `vitest` and `nyc` commands, and the whole Go path (tested against a hand-written profile only), have not run against real projects.
+- **Pre-release.** Only a few small end-to-end runs with real agents. The `jest`, `vitest` and `nyc` commands, and the whole Go path (tested against a hand-written profile only), have not run against real projects.
+- **`/init` is less careful than `/add`.** Its features carry no assumptions, so open questions (for example what happens to existing data) can slip through, and its "Finalize" question condenses what it locks: read `.harness/` before answering. The 0.0.10 entry in `CHANGELOG.md` lists the rest.
 - **Replay** supports `http` and `cli` only; there is no Playwright adapter, so a `web` project is checked at the endpoint level. The `http` adapter always sends JSON, so it cannot send a malformed body (`raw_body` is not implemented).
 - **Coverage is per session.** When several features are verified in one batch, or coders run in parallel, the gate cannot attribute a regression to one feature and fails all of them.
 - **Mutation testing** and an automatic check for tests without assertions are not implemented. See `docs/ROADMAP-v4-testing.md`.
@@ -507,6 +518,7 @@ The bundled `loop-design` skill teaches Claude how to set up and tune a loop: ve
   "tester": { "read_only": true, "allow_paths": [] },
   "calibration": { "enabled": true, "max_false_positive_rate": 0 },
   "replay": { "adapter": "", "base_url": "http://127.0.0.1:3000", "command": "", "timeout_seconds": 30 },
+  "contract": { "mode": "off", "max_rounds": 2, "min_steps": 3, "require_review": true },
   "coverage": { "tool": "", "cmd": "", "format": "coveragepy", "runner": "", "branch": true, "omit": [], "max_gaps": 50, "mode": "report",
                 "ratchet": { "enabled": true, "scope": ["repository", "changed_files"], "allow_new_files": true, "tolerance": 0 } }
 }
@@ -517,6 +529,7 @@ The bundled `loop-design` skill teaches Claude how to set up and tune a loop: ve
 - **`when`:** `always`, `claimed` or `failing`. The verify gate runs before the first `claimed` step.
 - **No tester:** if the pipeline has no `tester`, claims that pass the verify gate are accepted as passes.
 - **`tester`:** `read_only` (default true) turns on the product-tree guard, `allow_paths` lists paths it ignores. **`calibration`:** `enabled` (default true) runs the known-answer cases at the start of a run, `max_false_positive_rate` is the limit for `calibrate.sh report --check`.
+- **`contract`:** experimental sprint contracts; `mode` is `off`, `auto` or `all`. `contract.proposer_model` and `reviewer_model` set their models.
 - **`replay`:** `adapter` is `http` or `cli` (default from the preset: `api` and `web` use `http`, `cli` uses `cli`); `base_url` (or the `BASE_URL` environment variable) is the running app; `command` is the executable for the `cli` adapter.
 - **`coverage`:** `tool` is auto-detected (`go.mod` → go, `package.json` → node, Python markers → python); `cmd` and `format` replace the built-in runner; `runner` picks vitest, jest, c8 or nyc; `omit` takes globs; `mode` is `report` or `gate`.
 
