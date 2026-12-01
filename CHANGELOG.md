@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Coder self-probe before the first claim (on by default).** `claim` is refused until the coder records, with `feature-list.sh probe`, what it tried against bad input, failure midway, edge data and the real environment, once per feature spec. The script cannot tell whether the checks were thorough. `"coder": {"self_probe": "off"}` turns it off. The saving (fewer first-time fails; 5-15% estimated) has not been measured, and each feature costs the coder extra tokens.
+- **Fix:** parallel coders could not claim a feature with locked examples: the merge gate claimed it in the main tree without the worker's RED record and stopped.
 - **Scoped re-check of a failed feature (on by default).** After a tester `fail`, the next verdicts require every reported defect to be fixed, and a new finding blocks only if it is a `blocker` or a `major` regression; other new findings become one proposal. So a `major` defect found late no longer blocks. `tester.recheck: "full"` turns this off. The saving is an estimate (5-10%) and has not been measured with real agents.
 - **Behaviour change:** every finding needs `severity` and `observed`, and a `fail` with only a note is refused: it needs a failed example, a failed contract criterion or a finding.
 - **Usage is recorded by code in `/run`.** A `SubagentStop` hook queues each agent's transcript and the gates read it: all token kinds, model and an estimated cost (`scripts/prices.json`, `config.pricing`). `budget.max_cost_usd` now applies to `/run`. The main session is shown as `orchestrator` and counted nowhere. `/run` no longer records the ledger itself.

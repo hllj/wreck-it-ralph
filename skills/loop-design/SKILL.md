@@ -94,6 +94,7 @@ Recipes (check what is installed with `.harness/doctor.sh`):
   - `library` has no tester, so every feature must have `verify` tests.
   - `api` and `data` make the tester exercise real requests and real outputs.
 - **Existing code.** Use `init --brownfield` so the current behaviour becomes baseline features that guard against regressions.
+- **First-time failures.** `coder.self_probe: "required"` (default) makes the coder try four defect classes before the first claim. Turn it `"off"` where features are mostly docs or config and the extra coder tokens buy nothing.
 - **Retries.** `tester.recheck: "scoped"` (default) re-checks a failed feature against its reported defects, replay, contract and regressions; other non-blocking findings become proposals. Use `"full"` when a late `major` defect must still block.
 - **Cheaper verifiers.** Give the tester and curator a cheaper `model`, and keep the strongest model for the coder.
 

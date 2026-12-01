@@ -56,6 +56,7 @@ L1 and L2 never commit to your branch. `setup --notify` adds desktop notificatio
 **Key rules the gates enforce:**
 - One feature per session, taken from the ready queue (not passing, not waiting on a human, dependencies passing, by priority).
 - The coder may only *claim*.
+- Before the first claim of a spec the coder records what it tried against bad input, failure midway, edge data and the real environment (`coder.self_probe: "off"` turns this off).
 - The gate runs each feature's `verify` commands itself; if one fails, the feature fails and the tester is skipped.
 - Only the tester marks a feature *passing*. An unverified pass is reset.
 - A retry is checked within the reported defects: other new findings fail it only if they are blockers or major regressions, the rest become a proposal (`tester.recheck: "full"` turns this off).
