@@ -1634,6 +1634,8 @@ check "report rejects a malformed findings file"    'echo "{}" > $LOGD/bad.json;
 source "$ROOT/tests/cases-cost.sh"
 # shellcheck source=cases-recheck.sh
 source "$ROOT/tests/cases-recheck.sh"
+# shellcheck source=cases-probe.sh
+source "$ROOT/tests/cases-probe.sh"
 
 echo; echo "passed: $PASS  failed: $FAIL"
 [[ $FAIL -eq 0 ]]

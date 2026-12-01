@@ -1197,13 +1197,19 @@ You are one of $total coders building different features at the same time, each 
           done < <(jq -c --argjson k "$known" --slurpfile base <(git show "$base:.harness/proposals.json" 2>/dev/null || echo '{"proposals":[]}') \
                       '($base[0].proposals | map(.id)) as $b | .proposals[] | select(.status == "pending" and (.id as $i | $b | index($i) | not))' "$path/.harness/proposals.json")
         fi
+        # claim is checked again in the main tree, so the records it asks for must come along
+        local records; records="$(mktemp)"
+        cp "$path/.harness/feature_list.json" "$records" 2>/dev/null || true
         # spec and status files never merge: the gate applies the worker's outcome itself
         ( cd "$path" && git checkout -q "$base" -- .harness/feature_list.json .harness/.feature_list.lock.json .harness/proposals.json 2>/dev/null
           git add -A .harness && { git diff --cached --quiet || git commit -qm "harness: worker $id: status files are applied by the merge gate"; } ) >/dev/null 2>&1 || true
         if git merge -q --no-ff --no-edit -m "harness: merge parallel work on $id (session $n)" "$branch" >/dev/null 2>&1; then
           merged="$merged $id"
           case "$status" in
-            claimed) "$FL" claim "$id" >/dev/null ;;
+            claimed)
+              local why
+              "$FL" adopt "$id" "$records" >/dev/null 2>&1 || echo "harness: WARNING $id: the worker's records could not be read" >&2
+              why="$("$FL" claim "$id" 2>&1 >/dev/null)" || echo "harness: WARNING $id: the worker's claim was refused: $why" >&2 ;;
             needs_human) "$FL" ask "$id" "${question:-the parallel worker asked for help}" >/dev/null ;;
           esac
         else
@@ -1212,6 +1218,7 @@ You are one of $total coders building different features at the same time, each 
           conflicts="$conflicts $id"
           echo "harness: $id conflicted with parallel work; its branch $branch is kept for reference" >&2
         fi
+        rm -f "$records"
         git worktree remove --force "$path" >/dev/null 2>&1 || true
         [[ " $conflicts " == *" $id "* ]] || git branch -q -D "$branch" >/dev/null 2>&1 || true
       done

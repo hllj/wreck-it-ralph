@@ -20,6 +20,7 @@
 #   ask <ID> <question>     escalate: the feature needs a human decision (status needs_human)
 #   requeue <ID> <note>     gate: put a feature back in the queue without counting a failure
 #                           (a parallel worker's merge conflict); it then runs alone, never in a parallel batch
+#   adopt <ID> <file>       gate: copy a parallel worker's RED and probe events from its feature list
 #   answer <ID> <text>      human: answer the question; the feature becomes ready again
 #   questions               print "<id>\t<question>" for every feature that needs a human
 #   claimed                 print ids of claimed (unverified) features
@@ -205,6 +206,12 @@ case "$cmd" in
     need_id "${1:-}"
     upd "$1" 'setst("todo"; $t) | .notes = $n | logev("requeue"; $n; $t)' --arg n "${2:-}"
     echo "requeued $1"
+    ;;
+  adopt)
+    need_id "${1:-}"; [[ -f "${2:-}" ]] || die "usage: adopt <ID> <worker_feature_list.json>"
+    upd "$1" '([$w[0].features[] | select(.id == $id) | (.attempts // [])[] | select(.event | IN("red", "red-skip", "probe"))]) as $new
+      | reduce $new[] as $e (.; if any((.attempts // [])[]; . == $e) then . else .attempts = (((.attempts // []) + [$e]) | .[-20:]) end)' --slurpfile w "$2"
+    echo "adopted $1"
     ;;
   answer)
     need_id "${1:-}"; [[ -n "${2:-}" ]] || die "usage: answer <ID> <text>"
