@@ -54,6 +54,10 @@ check "all not_applicable with a why is accepted" '$FL probe F001 --file $LOGD/n
 new_project 2; FL=.harness/feature-list.sh; $FL claim F001 >/dev/null; $FL fail F001 old >/dev/null; ON
 check "a feature failed before the upgrade is refused, with the how" '! $FL claim F001 >$LOGD/p3.log 2>&1 && grep -q "probe F001 --file" $LOGD/p3.log'
 
+sproj; $FL probe F001 --file $LOGD/p.json >/dev/null
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do $FL claim F001 >/dev/null 2>&1; $FL fail F001 again >/dev/null; done
+check "many retries do not lose the record"   '$FL claim F001 >/dev/null 2>&1 && jq -e ".features[0].attempts | length == 20" .harness/feature_list.json >/dev/null'
+
 echo "self-probe: config"
 sproj
 set_cfg '.coder.self_probe="off"'
@@ -64,7 +68,7 @@ set_cfg '.coder.self_probe="maybe"'
 check "an unknown value means required, and says so" '! $FL claim F001 >$LOGD/p4.log 2>&1 && grep -q "coder.self_probe" $LOGD/p4.log'
 echo '{' > .harness/config.json
 check "a broken config does not drop the requirement" '$FL probe-needed F001 2>/dev/null && ! $FL claim F001 >/dev/null 2>&1'
-P="$(mktemp -d)"; cd "$P"; git init -q; "$ROOT/scripts/harness-setup.sh" >/dev/null 2>&1
+P="$(mktemp -d)"; cd "$P"; git init -q; git config user.email t@t; git config user.name t; "$ROOT/scripts/harness-setup.sh" >/dev/null 2>&1
 check "a fresh harness requires it"          '[[ "$(jq -r .coder.self_probe .harness/config.json)" == required ]]'
 new_project 1; ON; .harness/step.sh trust accept >/dev/null
 jq '.coder.self_probe="off"' .harness/config.json > .harness/c && mv .harness/c .harness/config.json
@@ -76,6 +80,7 @@ pproj; set_trusted_cfg '.coder.self_probe="required"'; rec
 $S begin --new-run >/dev/null 2>&1; $S fanout plan >/dev/null 2>&1
 for id in F001 F002; do (cd .harness/worktrees/$id && .harness/feature-list.sh red $id --skip t >/dev/null && .harness/feature-list.sh probe $id --file $LOGD/p.json >/dev/null && .harness/feature-list.sh claim $id >/dev/null && echo $id > $id.txt && git add -A && git commit -qm "feat: $id"); done
 check "workers' probed claims land in the main tree" '$S fanout merge >$LOGD/p5.log 2>&1 && [[ "$($FL claimed | tr "\n" " ")" == "F001 F002 " ]] && ! $FL probe-needed F001'
+check "the workers' record files come along"    '[[ "$(jq ".checks|length" .harness/evidence/F001/self-probe.json 2>/dev/null)" == 4 && -f .harness/evidence/F002/self-probe.json ]]'
 
 echo "self-probe: tasks and prompts"
 new_project 1; S=.harness/step.sh; FL=.harness/feature-list.sh; set_trusted_cfg '.coder.self_probe="required"'; rec

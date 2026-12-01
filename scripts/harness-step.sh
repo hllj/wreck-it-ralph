@@ -1217,6 +1217,10 @@ You are one of $total coders building different features at the same time, each 
             claimed)
               local why
               "$FL" adopt "$id" "$records" >/dev/null 2>&1 || echo "harness: WARNING $id: the worker's records could not be read" >&2
+              if [[ -f "$path/.harness/evidence/$id/self-probe.json" ]]; then # evidence is git-ignored: the merge does not bring it
+                mkdir -p "$HARNESS_DIR/evidence/$id" && cp "$path/.harness/evidence/$id/self-probe.json" "$HARNESS_DIR/evidence/$id/" \
+                  || echo "harness: WARNING $id: could not copy the worker's self-probe record" >&2
+              fi
               why="$("$FL" claim "$id" 2>&1 >/dev/null)" || echo "harness: WARNING $id: the worker's claim was refused: $why" >&2 ;;
             needs_human) "$FL" ask "$id" "${question:-the parallel worker asked for help}" >/dev/null ;;
           esac

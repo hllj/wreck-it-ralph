@@ -71,7 +71,10 @@ def st: if .dropped == true then "dropped"
 def lbl: {"passing":"PASS","claimed":"CLAIMED","failing":"FAIL","todo":"TODO","needs_human":"NEEDS_HUMAN","dropped":"DROPPED"}[st] // "?";
 def live: select(.dropped != true);
 def setst($s; $t): .status = $s | .passes = ($s == "passing") | del(.claimed) | .updated_at = $t;
-def logev($e; $n; $t): .attempts = (((.attempts // []) + [{at: $t, event: $e, note: $n}]) | .[-20:]);
+# the history keeps 20 events, and always the latest self-probe, so a long retry loop does not ask for it again
+def capped: . as $all | .[-20:] | if any(.[]; .event == "probe") then .
+  else . as $tail | ([$all[] | select(.event == "probe")] | last) as $p | if $p == null then $tail else [$p] + $tail[1:] end end;
+def logev($e; $n; $t): .attempts = (((.attempts // []) + [{at: $t, event: $e, note: $n}]) | capped);
 def verifies: (.verify // []) | if type == "string" then [.] else . end | map(select(type == "string" and length > 0));
 def has_red: (.attempts // []) as $a
   | ([$a | to_entries[] | select(.value.event | IN("fail", "requeue", "answer", "claim")) | .key] | max // -1) as $last
@@ -254,7 +257,7 @@ case "$cmd" in
   adopt)
     need_id "${1:-}"; [[ -f "${2:-}" ]] || die "usage: adopt <ID> <worker_feature_list.json>"
     upd "$1" '([$w[0].features[] | select(.id == $id) | (.attempts // [])[] | select(.event | IN("red", "red-skip", "probe"))]) as $new
-      | reduce $new[] as $e (.; if any((.attempts // [])[]; . == $e) then . else .attempts = (((.attempts // []) + [$e]) | .[-20:]) end)' --slurpfile w "$2"
+      | reduce $new[] as $e (.; if any((.attempts // [])[]; . == $e) then . else .attempts = (((.attempts // []) + [$e]) | capped) end)' --slurpfile w "$2"
     echo "adopted $1"
     ;;
   answer)
