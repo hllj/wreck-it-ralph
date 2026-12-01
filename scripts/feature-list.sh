@@ -13,6 +13,12 @@
 #   stats                   "<passing>/<total> passing (<claimed> awaiting verification)[, <n> need a human]"
 #   show <ID>               print one feature as JSON
 #   claim <ID>              coder: implementation done, awaiting verification
+#   probe <ID> --file F     coder: record what you tried against the four defect classes before claiming
+#                           (config coder.self_probe, "required" by default; `claim` refuses without it).
+#                           F: [{"check": "bad_input|failure_midway|edge_data|real_environment",
+#                                "status": "ran", "did": "...", "observed": "..."} or
+#                               {"check": "...", "status": "not_applicable", "why": "..."}], each check once
+#   probe-needed <ID>       exit 0 while the feature's current spec still needs that record
 #   pass <ID>               tester (or runner when no tester): verified end-to-end
 #   fail <ID> [note] [sha]  verification failed; records the note (and the open-defects hash) in the history
 #   blocked <ID> <reason>   tester: could not be verified (app/environment). Stays claimed, NOT a failed attempt
@@ -121,6 +127,21 @@ validate_file() { # path
   ' "$1" >/dev/null
 }
 
+# anything but a readable "off" keeps the requirement
+probe_mode() {
+  local c="$HARNESS_DIR/config.json" m="required"
+  [[ -f "$c" ]] && { m="$(jq -r '.coder.self_probe // "required" | tostring' "$c" 2>/dev/null)" || m=""; }
+  if [[ "$m" != off && "$m" != required ]]; then
+    echo "feature-list: coder.self_probe in $c must be \"required\" or \"off\"; treating it as required" >&2; m="required"
+  fi
+  echo "$m"
+}
+probe_needed() { # id -> 0 while no record matches the current spec
+  [[ "$(probe_mode)" == off ]] && return 1
+  local h; h="$("${BASH_SOURCE[0]}" spec-hash "$1")" || return 0
+  [[ "$(q '.features[] | select(.id == $id) | any((.attempts // [])[]; .event == "probe" and .spec == $h)' --arg id "$1" --arg h "$h")" != true ]]
+}
+
 cmd="${1:-}"; shift || true
 [[ "$cmd" == "validate" || "$cmd" == "" || "$cmd" == "-h" || "$cmd" == "--help" || -f "$FILE" ]] \
   || die "$FILE not found (run /wreck-it-ralph:init first)"
@@ -168,6 +189,9 @@ case "$cmd" in
     need_id "${1:-}"
     [[ "$(q '.features[] | select(.id == $id) | ((.examples // []) | length > 0) and (has_red | not)' --arg id "$1")" == "true" ]] \
       && die "$1 has locked examples but no RED was recorded: run '.harness/feature-list.sh red $1' BEFORE implementing (or 'red $1 --skip \"<why>\"')"
+    if probe_needed "$1"; then
+      die "$1 has no self-probe record for its current spec. Before claiming, try bad_input, failure_midway, edge_data and real_environment, write one entry for each to a file ({\"check\": ..., \"status\": \"ran\", \"did\": ..., \"observed\": ...} or {\"check\": ..., \"status\": \"not_applicable\", \"why\": ...}) and run '.harness/feature-list.sh probe $1 --file <p.json>'"
+    fi
     # sprint contract gate (config contract.mode; fails closed on a broken setting)
     crc=0; "$(dirname "${BASH_SOURCE[0]}")/contract.sh" required "$1" || crc=$?
     case "$crc" in
@@ -177,6 +201,26 @@ case "$cmd" in
     esac
     upd "$1" 'setst("claimed"; $t) | logev("claim"; ""; $t)'
     echo "claimed $1"
+    ;;
+  probe)
+    need_id "${1:-}"; id="$1"
+    [[ "${2:-}" == "--file" && -n "${3:-}" ]] || die "usage: probe <ID> --file <p.json>"
+    [[ -f "$3" ]] || die "$3 not found"
+    jq -e -s 'def txt: type == "string" and (gsub("\\s"; "") | length > 0);
+      length == 1 and (.[0] | type == "array"
+        and all(.[]; type == "object"
+          and (if .status == "ran" then (.did | txt) and (.observed | txt)
+               elif .status == "not_applicable" then (.why | txt) else false end))
+        and ([.[].check] | sort_by(tostring)) == ["bad_input", "edge_data", "failure_midway", "real_environment"])' "$3" >/dev/null 2>&1 \
+      || die "invalid self-probe record $3: a JSON array with each of bad_input, failure_midway, edge_data and real_environment once; \"ran\" needs non-blank \"did\" and \"observed\", \"not_applicable\" needs a non-blank \"why\""
+    h="$("${BASH_SOURCE[0]}" spec-hash "$id")"
+    mkdir -p "$HARNESS_DIR/evidence/$id"
+    jq --arg s "$h" --arg t "$(now)" '{spec: $s, at: $t, checks: .}' "$3" > "$HARNESS_DIR/evidence/$id/self-probe.json"
+    upd "$id" 'logev("probe"; $n; $t) | .attempts[-1].spec = $h' --arg h "$h" --arg n "$(jq -r 'map("\(.check)=\(.status)") | join(" ")' "$3")"
+    echo "probed $id"
+    ;;
+  probe-needed)
+    need_id "${1:-}"; probe_needed "$1"
     ;;
   pass)
     need_id "${1:-}"

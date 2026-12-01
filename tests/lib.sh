@@ -15,7 +15,7 @@ new_project() { # n_features
   jq -n --argjson n "$1" '{project:"t",features:[range(1;$n+1)|{id:("F"+(.|tostring|("00"+.)[-3:])),category:"functional",priority:.,description:("feature "+(.|tostring)),steps:["do it"],passes:false}]}' > .harness/feature_list.json
   printf '#!/bin/bash\nexit 0\n' > .harness/init.sh; chmod +x .harness/init.sh
   "$ROOT/scripts/harness-setup.sh" --finalize >/dev/null
-  jq '.claude_bin="'"$ROOT"'/tests/fake-claude.sh"' .harness/config.json > .harness/c && mv .harness/c .harness/config.json && .harness/step.sh trust accept >/dev/null
+  jq '.claude_bin="'"$ROOT"'/tests/fake-claude.sh" | .coder.self_probe="off"' .harness/config.json > .harness/c && mv .harness/c .harness/config.json && .harness/step.sh trust accept >/dev/null
   git add -A; git commit -qm cfg
 }
 

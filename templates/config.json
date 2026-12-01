@@ -68,6 +68,9 @@
     "min_steps": 3,
     "require_review": true
   },
+  "coder": {
+    "self_probe": "required"
+  },
   "tester": {
     "read_only": true,
     "allow_paths": [],
