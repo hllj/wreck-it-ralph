@@ -1,6 +1,6 @@
 # Thiết kế: coder tự thử trước khi claim
 
-Ngày 2026-12-01. Trạng thái: **chờ duyệt.**
+Ngày 2026-12-01. Trạng thái: **đã duyệt (2026-12-01); chưa implement.**
 
 ## Ý định và lý do
 
