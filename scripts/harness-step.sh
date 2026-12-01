@@ -798,6 +798,11 @@ feature_context() { # id -> extra task text for a retry: last failure, human ans
   fi
 }
 
+probe_task() { # id -> the self-probe reminder while the feature still needs its record
+  [[ -n "$1" && "$1" != none ]] && "$FL" probe-needed "$1" 2>/dev/null || return 0
+  echo "SELF-PROBE of $1 before claiming: try bad_input, failure_midway, edge_data and real_environment (see your self-probe rule), fix whatever contradicts the description, then record what you ran and saw with .harness/feature-list.sh probe $1 --file <p.json>; claim is refused without it."
+}
+
 cmd_task() {
   local agent="${1:?step name required}" entry n every when target extra
   entry="$(step_entry "$agent")"
@@ -836,6 +841,7 @@ cmd_task() {
   local task="Harness session $n. Progress: $("$FL" stats). Target feature: ${target:-none}. Features awaiting verification: $(claimed_ids)."
   local ctx; ctx="$(feature_context "$target")"
   [[ -n "$ctx" && "$agent" != "tester" ]] && task="$task $ctx"
+  if [[ $is_coder -eq 1 ]]; then local pt; pt="$(probe_task "$target")"; [[ -n "$pt" ]] && task="$task $pt"; fi
   if [[ "$agent" == "tester" ]]; then
     local rid rsc
     for rid in $(claimed_ids); do
@@ -1176,6 +1182,7 @@ cmd_fanout() {
       n="$(st_get session)"; total="$(fanout_workers | jq length)"
       k="$(fanout_workers | jq -r --arg id "$id" 'map(.id) | index($id) // empty')"; [[ -n "$k" ]] || die "$id is not a worker this session"
       ctx="$(feature_context "$id")"
+      local pt; pt="$(probe_task "$id")"; [[ -n "$pt" ]] && ctx="${ctx:+$ctx }$pt"
       echo "Harness session $n, parallel worker $((k + 1)) of $total. Progress: $("$FL" stats). Target feature: $id. Features awaiting verification: none.${ctx:+ $ctx}
 You are one of $total coders building different features at the same time, each in its own git worktree (this directory). Your branch is merged into the main tree after all workers finish, so: stay strictly inside what $id needs, do not refactor or reformat shared code, do not rename shared files, and keep your progress.md entry to your feature. Claim with .harness/feature-list.sh claim $id as usual; the harness applies it after the merge."
       ;;

@@ -77,6 +77,22 @@ $S begin --new-run >/dev/null 2>&1; $S fanout plan >/dev/null 2>&1
 for id in F001 F002; do (cd .harness/worktrees/$id && .harness/feature-list.sh red $id --skip t >/dev/null && .harness/feature-list.sh probe $id --file $LOGD/p.json >/dev/null && .harness/feature-list.sh claim $id >/dev/null && echo $id > $id.txt && git add -A && git commit -qm "feat: $id"); done
 check "workers' probed claims land in the main tree" '$S fanout merge >$LOGD/p5.log 2>&1 && [[ "$($FL claimed | tr "\n" " ")" == "F001 F002 " ]] && ! $FL probe-needed F001'
 
+echo "self-probe: tasks and prompts"
+new_project 1; S=.harness/step.sh; FL=.harness/feature-list.sh; set_trusted_cfg '.coder.self_probe="required"'; rec
+$S begin --new-run >/dev/null 2>&1
+check "the coder task asks for the self-probe"  'out_has "SELF-PROBE of F001 before claiming" $S task coder && out_has "feature-list.sh probe F001 --file" $S task coder && for k in bad_input failure_midway edge_data real_environment; do out_has $k $S task coder || exit 1; done'
+$FL probe F001 --file $LOGD/p.json >/dev/null
+check "no reminder once recorded"               '! out_has "SELF-PROBE" $S task coder'
+$FL claim F001 >/dev/null
+check "the tester task never mentions it"       'o="$($S task tester)"; grep -q "awaiting verification: F001" <<<"$o" && ! grep -qi "self.probe" <<<"$o"'
+new_project 1; $S begin --new-run >/dev/null 2>&1
+check "no reminder when off"                    'out_has "Target feature: F001" $S task coder && ! out_has "SELF-PROBE" $S task coder'
+pproj; set_trusted_cfg '.coder.self_probe="required"'
+$S begin --new-run >/dev/null 2>&1; $S fanout plan >/dev/null 2>&1
+check "a parallel worker is asked too"          'out_has "SELF-PROBE of F001 before claiming" $S fanout task F001'
+check "the coder prompt names the command and the four checks" 'grep -q "feature-list.sh probe <ID>" "$ROOT/agents/coder.md" && for k in bad_input failure_midway edge_data real_environment; do grep -q "$k" "$ROOT/agents/coder.md" || exit 1; done'
+check "the tester prompt does not"              '! grep -qi "self.probe" "$ROOT/agents/tester.md"'
+
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   echo; echo "passed: $PASS  failed: $FAIL"
   [[ $FAIL -eq 0 ]]
