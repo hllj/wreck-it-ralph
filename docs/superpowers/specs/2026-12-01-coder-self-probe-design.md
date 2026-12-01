@@ -93,6 +93,8 @@ Task của coder nhắc việc này khi feature đích chưa có bản ghi.
 - Không ép phải có ít nhất một `ran`, để feature thuần tài liệu không phải bịa.
 - Không cho tester xem bản ghi.
 
+- Thêm khi lập kế hoạch: sửa lỗi có sẵn ở chế độ coder song song (đã tái hiện): bước gộp claim lại ở cây chính nhưng bỏ mất bản ghi RED của worker, nên feature có example làm lệnh gộp dừng với lỗi. Bản ghi tự thử cần cùng đường đó.
+
 ## Để người làm tự quyết
 
 Câu chữ task, prompt và thông báo lỗi, giới hạn độ dài trường, cách xếp kiểm thử.
