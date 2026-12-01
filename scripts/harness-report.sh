@@ -1,7 +1,7 @@
 #!/bin/bash
 # harness-report.sh - the tester's verdict, backed by replay evidence. "No evidence, no PASS."
 #
-# Usage: report.sh <ID> pass|fail|blocked|inconclusive "<note>" [--findings <file.json>] [--criteria <file.json>]
+# Usage: report.sh <ID> pass|fail|blocked|inconclusive "<note>" [--findings <file.json>] [--criteria <file.json>] [--prior <file.json>]
 #        report.sh check <ID> [--since ISO-TIME]
 #
 # pass          refused unless EVERY locked example of the feature has a passing replay result produced
@@ -16,6 +16,12 @@
 # unless the contract is approved and unchanged and EVERY criterion passed. `example` criteria are decided by
 # the replay (the tester may only fail one); the rest come from --criteria: [{id, status: pass|fail|not_run,
 # observed}]. No average: one failed criterion fails the feature.
+#
+# Every finding needs severity blocker|major|minor and "observed"; a fail needs a recorded defect (a failed
+# example or criterion, or a finding). A fail keeps the open defects (open-findings.json). The next verdict
+# is then a scoped re-check (see harness-recheck.sh): --prior [{id, status: fixed|still_broken|not_run,
+# observed}] says what became of them; pass needs every one fixed; a new finding blocks only if it is a
+# blocker or a major regression. Other new findings do not decide the verdict: they become one proposal.
 #
 # Writes .harness/evidence/<ID>/report.json and report.md (git-ignored; copy what you want to keep).
 
@@ -34,13 +40,16 @@ SINCE=""
 if [[ "$MODE" == check ]]; then
   [[ "${1:-}" == "--since" ]] && SINCE="${2:-}"
 else
-  DECISION="${1:-}"; NOTE="${2:-}"; FINDINGS="[]"; CRITERIA="[]"
+  DECISION="${1:-}"; NOTE="${2:-}"; FINDINGS="[]"; CRITERIA="[]"; PRIOR=""
   shift; [[ $# -gt 0 ]] && shift
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --findings)
         ff="${2:-}"; [[ -f "$ff" ]] || die "--findings needs a JSON file (an array of {kind, criterion, input, expected, observed, severity})"
         jq -e 'type == "array" and all(.[]; type == "object")' "$ff" >/dev/null 2>&1 || die "$ff must be a JSON array of finding objects"
+        jq -e 'all(.[]; (.severity | IN("blocker", "major", "minor")) and .observed != null
+                 and (.observed | if type == "string" then test("[^[:space:]]") else true end))' "$ff" >/dev/null \
+          || die "every finding needs \"severity\": blocker|major|minor and \"observed\": what you ran and saw"
         FINDINGS="$(jq -c . "$ff")" ;;
       --criteria)
         cf="${2:-}"; [[ -f "$cf" ]] || die "--criteria needs a JSON file (an array of {id, status: pass|fail|not_run, observed})"
@@ -49,6 +58,13 @@ else
         jq -e 'all(.[]; .status == "not_run" or (.observed | type == "string" and test("[^[:space:]]")))' "$cf" >/dev/null \
           || die "every pass or fail needs \"observed\": what you ran and saw"
         CRITERIA="$(jq -c . "$cf")" ;;
+      --prior)
+        pf="${2:-}"; [[ -f "$pf" ]] || die "--prior needs a JSON file (an array of {id, status: fixed|still_broken|not_run, observed})"
+        jq -e 'type == "array" and all(.[]; type == "object" and (.id | type == "string") and (.status | IN("fixed", "still_broken", "not_run")))' "$pf" >/dev/null 2>&1 \
+          || die "$pf must be a JSON array of {id, status: fixed|still_broken|not_run, observed}"
+        jq -e 'all(.[]; .status == "not_run" or (.observed | type == "string" and test("[^[:space:]]")))' "$pf" >/dev/null \
+          || die "every fixed or still_broken needs \"observed\": what you ran and saw"
+        PRIOR="$(jq -c . "$pf")" ;;
       *) die "unknown option: $1" ;;
     esac
     shift; [[ $# -gt 0 ]] && shift
@@ -135,6 +151,52 @@ if [[ "$DECISION" == pass && $needs -eq 0 ]]; then
   fi
 fi
 
+# scoped re-check: $scope holds the open defects this verdict is judged against; empty = a full check
+scope="$("$HERE/harness-recheck.sh" scope "$ID")" || die "cannot tell whether $ID is on a re-check"
+[[ -z "$PRIOR" || -n "$scope" ]] || die "$ID is not on a re-check: drop --prior (report problems with --findings)"
+# judged: which new findings block, which are deferred, what became of the open defects, what stays open after a fail
+judged="$(jq -cn --argjson f "$FINDINGS" --argjson prior "${PRIOR:-[]}" --argjson scope "${scope:-null}" '
+  def blocking: .severity == "blocker" or (.kind == "regression" and .severity == "major");
+  def pick: {kind, criterion, input, expected, observed, severity};
+  (if $scope == null then [] else $scope.open end) as $open
+  | (if $scope == null then 1 else $scope.next end) as $next
+  | [$open[] | . as $d | ([$prior[] | select(.id == $d.id)] | last) as $said
+      | {id: $d.id, status: ($said.status // "not_run"), observed: ($said.observed // ""), defect: $d}] as $was
+  | (if $scope == null then $f else [$f[] | select(blocking)] end) as $new
+  | ([$was[] | select(.status != "fixed") | .defect + (if .status == "still_broken" then {observed} else {} end)]) as $kept
+  | {recheck: ($scope != null),
+     unknown: ([$prior[].id] - [$open[].id]),
+     prior: [$was[] | del(.defect)],
+     unfixed: [$was[] | select(.status != "fixed") | "\(.id)=\(.status)"],
+     still: [$was[] | select(.status == "still_broken") | .id],
+     blocking: (if $scope == null then 0 else ($new | length) end),
+     deferred: (if $scope == null then [] else [$f[] | select(blocking | not)] end),
+     open: ($kept + ($new | to_entries | map({id: "D\($next + .key)"} + (.value | pick)))),
+     next: ($next + ($new | length))}')" || die "cannot judge the findings of $ID"
+unknown="$(jq -r '.unknown | join(", ")' <<<"$judged")"
+[[ -z "$unknown" ]] || die "not an open defect of $ID: $unknown"
+
+if [[ "$DECISION" == pass && -n "$scope" ]] && ! jq -e '(.unfixed | length) == 0 and .blocking == 0' <<<"$judged" >/dev/null; then
+  echo "report: $ID is on a re-check and cannot pass. Open defects not fixed: $(jq -r '.unfixed | join(", ") | if . == "" then "none" else . end' <<<"$judged"); new blocking findings: $(jq -r .blocking <<<"$judged")" >&2
+  echo "        report every open defect with --prior <file.json>; a defect that is still broken or a new blocker means the verdict is fail" >&2
+  echo "        a defect you could not check (not_run) rules out pass: report blocked (cannot test) or inconclusive (cannot decide), never fixed" >&2
+  exit 1
+fi
+if [[ "$DECISION" == fail ]] && ! jq -en --argjson s "$summary" --argjson c "$contract" --argjson f "$FINDINGS" --argjson j "$judged" \
+     '$s.failed > 0 or ($c.failed // 0) > 0 or (if $j.recheck then ($j.still | length) > 0 or $j.blocking > 0 else ($f | length) > 0 end)' >/dev/null; then
+  if [[ -n "$scope" ]]; then
+    echo "report: $ID is on a re-check: it fails only for a failed example or criterion, an open defect reported still_broken (--prior), or a new blocker or major regression." >&2
+    if jq -e 'any(.prior[]; .status == "not_run")' <<<"$judged" >/dev/null; then
+      echo "        An open defect is not_run: report blocked (cannot test) or inconclusive (cannot decide). Never mark it fixed without seeing it." >&2
+    else
+      echo "        Nothing here blocks: report pass (with --prior) and put what you found in --findings; it becomes a proposal." >&2
+    fi
+  else
+    echo "report: a fail needs a recorded defect: a failed example (replay.sh $ID), a failed contract criterion (--criteria), or at least one finding (--findings <file.json>)" >&2
+  fi
+  exit 1
+fi
+
 case "$DECISION" in pass) status=passed ;; fail) status=failed ;; *) status="$DECISION" ;; esac
 mkdir -p "$DIR"
 cov="null"
@@ -149,8 +211,10 @@ if [[ "$cov" != null && -f "$HARNESS_DIR/coverage/$ID-ratchet.json" ]]; then
   cov="$(jq -c --slurpfile r "$HARNESS_DIR/coverage/$ID-ratchet.json" '. + {ratchet: ($r[0] | {verdict, mode, reason, regressions, baseline_commit})}' <<<"$cov")"
 fi
 jq -n --arg id "$ID" --arg s "$status" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg sha "$(git rev-parse HEAD 2>/dev/null || echo none)" \
-      --arg note "$NOTE" --argjson findings "${FINDINGS:-[]}" --argjson sum "$summary" --argjson r "$results" --argjson cov "$cov" --argjson contract "$contract" \
-  '{contract: $contract, feature_id: $id, status: $s, tested_at: $at, commit_sha: $sha, examples: $sum, coverage: $cov, note: $note, findings: $findings, results: $r,
+      --arg note "$NOTE" --argjson findings "${FINDINGS:-[]}" --argjson sum "$summary" --argjson r "$results" --argjson cov "$cov" --argjson contract "$contract" --argjson j "$judged" \
+  '(if $s == "passed" or $s == "failed" then $j.deferred else [] end) as $deferred
+   | {recheck: $j.recheck, prior: $j.prior, deferred: $deferred, open: (if $s == "failed" then $j.open else [] end),
+      contract: $contract, feature_id: $id, status: $s, tested_at: $at, commit_sha: $sha, examples: $sum, coverage: $cov, note: $note, findings: $findings, results: $r,
     replay: (["./.harness/replay.sh \($id)"] + ($r | map("./.harness/replay.sh \($id) --example \(.example)")))}' > "$DIR/report.json"
 {
   echo "# $ID: $(printf %s "$status" | tr a-z A-Z)"
@@ -158,7 +222,11 @@ jq -n --arg id "$ID" --arg s "$status" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "- Tested: $(jq -r .tested_at "$DIR/report.json") at commit $(jq -r .commit_sha "$DIR/report.json" | cut -c1-10)"
   echo "- Examples: $(jq -r '"\(.examples.passed)/\(.examples.total) passed, \(.examples.failed) failed, \(.examples.not_run) not run"' "$DIR/report.json")"
   [[ -n "$NOTE" ]] && echo "- Note: $NOTE"
-  jq -r 'if (.findings | length) > 0 then "\n## Findings for the coder\n" + ([.findings[] | "- [\(.severity // "?")/\(.kind // "?")] \(.criterion // "") input: \(.input | tojson) | expected: \(.expected | tojson) | observed: \(.observed | tojson)"] | join("\n")) else empty end' "$DIR/report.json"
+  jq -r 'def line: "- [\(.severity // "?")/\(.kind // "?")] \(.criterion // "") input: \(.input | tojson) | expected: \(.expected | tojson) | observed: \(.observed | tojson)";
+         def section($t): if length > 0 then "\n## \($t)\n" + (join("\n")) else empty end;
+         (if (.prior | length) > 0 then [.prior[] | "- \(.id): **\(.status | ascii_upcase)** \(.observed)"] | section("Open defects re-checked") else empty end),
+         (.deferred as $d | [(.findings - $d)[] | line] | section("Findings for the coder")),
+         ([.deferred[] | line] | section("Deferred (proposed, not blocking)"))' "$DIR/report.json"
   echo
   jq -r 'if .coverage then "- Coverage (\(.coverage.scope), \(.coverage.note)): lines \(.coverage.changed_files.lines.covered)/\(.coverage.changed_files.lines.total)" + (if .coverage.changed_files.branches then ", branches \(.coverage.changed_files.branches.covered)/\(.coverage.changed_files.branches.total)" else ", branches n/a" end) + (if .coverage.gaps then "; gaps \(.coverage.gaps.total), unclassified \(.coverage.gaps.unclassified)" else "" end) + (if .coverage.ratchet then "; ratchet \(.coverage.ratchet.verdict) (\(.coverage.ratchet.mode))" else "" end) else empty end' "$DIR/report.json"
   echo
@@ -173,11 +241,43 @@ jq -n --arg id "$ID" --arg s "$status" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 } > "$DIR/report.md"
 
 case "$DECISION" in
-  pass) "$FL" pass "$ID" ;;
+  pass)
+    if "$FL" pass "$ID"; then
+      rm -f "$DIR/open-findings.json" "$DIR/recheck-pass.json"
+      run="$("$HERE/harness-recheck.sh" runkey)"
+      if [[ -n "$scope" && -n "$run" ]]; then # a later report in this run is still a re-check
+        jq -cn --arg spec "$("$FL" spec-hash "$ID")" --arg run "$run" --argjson base "$scope" '{spec: $spec, run: $run, base: $base}' > "$DIR/recheck-pass.json"
+      fi
+    else false; fi ;;
   fail)
     bad="$(jq -r '[.criteria[]? | select(.status == "fail") | .id] | join(", ")' <<<"$contract")"
-    "$FL" fail "$ID" "$NOTE${bad:+ (failed contract criteria: $bad)}" ;;
+    # the open defects: what a re-check has to see fixed. Their hash goes into the attempt history, so an edited file is ignored.
+    jq -cn --arg spec "$("$FL" spec-hash "$ID")" --arg run "$("$HERE/harness-recheck.sh" runkey)" --argjson j "$judged" --argjson base "${scope:-null}" \
+      '{spec: $spec, run: $run, next: $j.next, open: $j.open, base: $base}' > "$DIR/open-findings.json" \
+      || die "cannot record the open defects of $ID"
+    rm -f "$DIR/recheck-pass.json"
+    "$FL" fail "$ID" "$NOTE${bad:+ (failed contract criteria: $bad)}" "$(sha < "$DIR/open-findings.json")" ;;
   blocked) "$FL" blocked "$ID" "$NOTE" ;;
   inconclusive) "$FL" ask "$ID" "$NOTE" ;;
 esac
+verdict_rc=$?
+
+# findings a re-check does not block on are not lost: one proposal, for a human to approve
+propose_deferred() {
+  local payload pid out n
+  payload="$(jq -c --arg id "$ID" 'def str: if . == null then "-" elif type == "string" then . else tojson end;
+      {add: [.deferred[] | {description: ("Fix (found re-checking \($id)): \(.criterion // .kind // "finding" | str | .[0:60]): \(.observed | str | .[0:200])" | .[0:300]),
+                            steps: ["Reproduce with input: \(.input | str | .[0:250])", "Expected: \(.expected | str | .[0:250])", "Observed: \(.observed | str | .[0:250])"]}]}' "$DIR/report.json")" || return 1
+  pid="$(jq -r --argjson p "$payload" '[.proposals[] | select(.status == "pending" and .payload == $p) | .id][0] // ""' "$HARNESS_DIR/proposals.json" 2>/dev/null)" || pid=""
+  n="$(jq '.add | length' <<<"$payload")"
+  if [[ -z "$pid" ]]; then
+    out="$("$HERE/backlog.sh" propose --by tester --reason "found while re-checking $ID: $n non-blocking finding(s)" <<<"$payload")" || return 1
+    pid="$(sed -n 's/^proposed \([^ ]*\).*/\1/p' <<<"$out" | head -n1)"
+  fi
+  echo "report: deferred $n finding(s) -> ${pid:-a proposal}"
+}
+if [[ "$(jq -r '.deferred | length' "$DIR/report.json")" -gt 0 ]]; then
+  propose_deferred || echo "report: WARNING could not file the deferred findings of $ID as a proposal; they are in $DIR/report.json ('deferred') - note them in progress.md" >&2
+fi
 echo "report: $ID $status (examples $(jq -r '"\(.passed)/\(.total)"' <<<"$summary")); see $DIR/report.md"
+exit "$verdict_rc"

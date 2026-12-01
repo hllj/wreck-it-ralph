@@ -70,7 +70,8 @@
   },
   "tester": {
     "read_only": true,
-    "allow_paths": []
+    "allow_paths": [],
+    "recheck": "scoped"
   },
   "calibration": {
     "enabled": true,

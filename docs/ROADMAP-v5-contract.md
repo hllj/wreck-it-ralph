@@ -108,7 +108,7 @@ Review đặt **trước** finalize vì finalize khóa spec và validator yêu c
 | Planner: examples 1-2 cho feature hẹp, đến khoảng 6 cho feature gộp | đã sửa, cùng trạng thái trên |
 | Initializer: nới số examples tương tự (hiện vẫn ghi 1-2) | chưa làm |
 | Gộp backlog đang có: một proposal `drop` + `add`/`amend`, chỉ cho feature chưa pass | chưa làm |
-| Tester: chỉ fail khi trái `description` hoặc contract, phát hiện khác thành proposal | chưa làm |
+| Tester: chỉ fail khi trái `description` hoặc contract, phát hiện khác thành proposal | một phần: chỉ áp dụng khi kiểm lại một feature đã fail |
 
 **Đo:** số phiên và token trên mỗi feature pass (ledger), số attempt mỗi feature, trước và sau thay đổi. Feature quá lớn sẽ lộ ra ở số attempt và đề xuất tách từ coder.
 

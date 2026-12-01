@@ -14,7 +14,7 @@
 #   show <ID>               print one feature as JSON
 #   claim <ID>              coder: implementation done, awaiting verification
 #   pass <ID>               tester (or runner when no tester): verified end-to-end
-#   fail <ID> [note]        verification failed; records the note in the attempt history
+#   fail <ID> [note] [sha]  verification failed; records the note (and the open-defects hash) in the history
 #   blocked <ID> <reason>   tester: could not be verified (app/environment). Stays claimed, NOT a failed attempt
 #   blocked-ids [--since T] claimed features whose latest event is `blocked` (optionally at/after ISO time T)
 #   ask <ID> <question>     escalate: the feature needs a human decision (status needs_human)
@@ -29,6 +29,7 @@
 #   verify-cmds [ID]        verify commands of one feature (or of all features)
 #   done                    exit 0 if every feature that is not dropped passes, else 1
 #   examples [ID]           print "<feature>\t<example json>" for the locked examples (one feature or all)
+#   spec-hash <ID>          hash of the spec fields of a feature (to tell whether it was amended)
 #   next-example-id <ID>    the next free EXnnn for a feature
 #   examples-missing        print ids of live features that have no examples yet
 #   red <ID> [--skip WHY | --note TEXT]
@@ -183,7 +184,7 @@ case "$cmd" in
     ;;
   fail)
     need_id "${1:-}"
-    upd "$1" 'setst("failing"; $t) | .notes = $n | logev("fail"; $n; $t)' --arg n "${2:-}"
+    upd "$1" 'setst("failing"; $t) | .notes = $n | logev("fail"; $n; $t) | if $d != "" then .attempts[-1].defects = $d else . end' --arg n "${2:-}" --arg d "${3:-}"
     echo "fail $1"
     ;;
   blocked)
@@ -242,6 +243,11 @@ case "$cmd" in
   examples)
     if [[ -n "${1:-}" ]]; then need_id "$1"; q '.features[] | select(.id == $id) | .id as $i | (.examples // [])[] | "\($i)\t\(tojson)"' --arg id "$1"
     else q '.features[] | live | .id as $i | (.examples // [])[] | "\($i)\t\(tojson)"'; fi
+    ;;
+  spec-hash)
+    need_id "${1:-}"
+    q '.features[] | select(.id == $id) | {description, steps, examples, assumptions, verify} | tojson' --arg id "$1" | jq -cS . \
+      | if command -v shasum >/dev/null 2>&1; then shasum -a 256; else sha256sum; fi | cut -d' ' -f1
     ;;
   next-example-id)
     need_id "${1:-}"

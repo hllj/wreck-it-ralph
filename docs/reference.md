@@ -235,7 +235,26 @@ The tester gives its verdict with `.harness/report.sh <ID> <verdict> "<note>"`:
 | `blocked` | Could not be tested (app or environment). The feature stays claimed and no attempt is counted. If every claimed feature is blocked, the loop stops with code 9. |
 | `inconclusive` | Not enough evidence; becomes a question for you (`needs_human`). |
 
-`fail` also takes `--findings <file.json>`: a JSON array of `{kind, criterion, input, expected, observed, severity}`. The findings are stored in `report.json` and repeated in the coder's next task, so the coder gets what the tester observed instead of a paraphrase.
+`--findings <file.json>` is a JSON array of `{kind, criterion, input, expected, observed, severity}`. `severity` (`blocker`, `major`, `minor`) and `observed` (what was run and seen) are required on every finding, and a `fail` is refused unless it records a defect: a failed example, a failed contract criterion, or a finding. A note alone is not enough. The findings are stored in `report.json` and repeated in the coder's next task, so the coder gets what the tester observed instead of a paraphrase.
+
+| Severity | Meaning |
+|---|---|
+| `blocker` | Data lost or corrupted, a secret exposed or a security hole, a crash, the main behaviour of the description unusable, or a locked assumption contradicted. |
+| `major` | A promise of the description is wrong in a case that is not the main one. |
+| `minor` | Wording, appearance, an inconvenience that gives no wrong result. |
+
+#### Scoped re-check
+
+The first check of a feature is a full one. A `fail` records the open defects (`D1`, `D2`, …) in `evidence/<ID>/open-findings.json`, and the next verdicts are a re-check when that file matches the feature spec and the hash kept in the attempt history, and the feature has failed since your last answer or its last pass. A changed spec, an answer from you, a missing or edited file, or a failure that came only from the verify gate means a full check. `harness-recheck.sh scope <ID>` (in the plugin's `scripts/`) tells which it is.
+
+On a re-check the tester still replays every example, checks every contract criterion, runs the regression check and verifies each open defect (`--prior <file.json>`: `[{id, status: fixed|still_broken|not_run, observed}]`), but starts no new exploratory round.
+
+| Verdict | Accepted when |
+|---|---|
+| `pass` | The usual evidence, every open defect `fixed`, and no new `blocker` and no new `major` regression. |
+| `fail` | A failed example or criterion, a defect `still_broken`, a new `blocker`, or a new `major` or `blocker` regression. |
+
+Every other new finding is not lost and does not block: the script files them as one proposal (by `tester`, one feature per finding) for `/wreck-it-ralph:backlog`. Set `"tester": {"recheck": "full"}` in the config to check retries as thoroughly as the first time; the rules about findings still apply.
 
 At the end of a session the gate resets any feature with examples that passed without complete replay evidence. `report.json` and `report.md` in the evidence folder show the examples, the coverage and how you can replay it yourself.
 
@@ -246,7 +265,7 @@ The tester is meant to be an independent evaluator, so the harness does not leav
 - **Tracked source changed, or a new file was committed:** the gate puts every file back (and commits the revert), resets every feature that passed in that session to `failing` with the reason, and prints `TESTER_EDITED=<files>`. A verdict from a tester that edited the code under test is not evidence.
 - **Only new untracked files (probe leftovers):** they are removed and reported as a warning; verdicts stand.
 - The tester may write under `.harness/` (evidence, `progress.md`, `init.sh` fixes) and in a temp directory. A defect goes back to the coder as `report.sh <ID> fail "..." --findings <file>`.
-- `tester.allow_paths` (config) excludes paths from the check, for example a directory of generated fixtures. `tester.read_only: false` turns the guard off. Both are part of the trusted config.
+- `tester.allow_paths` (config) excludes paths from the check, for example a directory of generated fixtures. `tester.read_only: false` turns the guard off. Both, like `tester.recheck`, are part of the trusted config.
 
 Limit: this detects and undoes a violation after the fact; it does not stop the tester process from writing during the session. A tool-level block would need per-agent path permissions that Claude Code does not offer for plugin agents. A project that wants a hard boundary can run the tester step in a separate checkout.
 
@@ -490,7 +509,7 @@ The bundled `loop-design` skill teaches Claude how to set up and tune a loop: ve
   ],
   "allow_dirty": false,
   "lock_timeout_minutes": 120,
-  "tester": { "read_only": true, "allow_paths": [] },
+  "tester": { "read_only": true, "allow_paths": [], "recheck": "scoped" },
   "calibration": { "enabled": true, "max_false_positive_rate": 0 },
   "replay": { "adapter": "", "base_url": "http://127.0.0.1:3000", "command": "", "timeout_seconds": 30 },
   "contract": { "mode": "off", "max_rounds": 2, "min_steps": 3, "require_review": true },
@@ -503,7 +522,7 @@ The bundled `loop-design` skill teaches Claude how to set up and tune a loop: ve
 - **`every`:** run the step once N sessions have passed since it last succeeded (`note <step> ok`), so a missed run is caught up in the next session.
 - **`when`:** `always`, `claimed` or `failing`. The verify gate runs before the first `claimed` step.
 - **No tester:** if the pipeline has no `tester`, claims that pass the verify gate are accepted as passes.
-- **`tester`:** `read_only` (default true) turns on the product-tree guard, `allow_paths` lists paths it ignores. **`calibration`:** `enabled` (default true) runs the known-answer cases at the start of a run, `max_false_positive_rate` is the limit for `calibrate.sh report --check`.
+- **`tester`:** `read_only` (default true) turns on the product-tree guard, `allow_paths` lists paths it ignores. `recheck` (`scoped` by default, or `full`) says whether a retry is checked within the reported defects. **`calibration`:** `enabled` (default true) runs the known-answer cases at the start of a run, `max_false_positive_rate` is the limit for `calibrate.sh report --check`.
 - **`contract`:** experimental sprint contracts; `mode` is `off`, `auto` or `all`. `contract.proposer_model` and `reviewer_model` set their models.
 - **`replay`:** `adapter` is `http` or `cli` (default from the preset: `api` and `web` use `http`, `cli` uses `cli`); `base_url` (or the `BASE_URL` environment variable) is the running app; `command` is the executable for the `cli` adapter.
 - **`coverage`:** `tool` is auto-detected (`go.mod` → go, `package.json` → node, Python markers → python); `cmd` and `format` replace the built-in runner; `runner` picks vitest, jest, c8 or nyc; `omit` takes globs; `mode` is `report` or `gate`.
