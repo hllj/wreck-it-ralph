@@ -222,6 +222,21 @@ Phần test của harness dựa trên ba nguyên tắc: **không có bằng ch�
 
 Với feature có example, coder làm test trước. `.harness/feature-list.sh red <ID>` chạy các lệnh `verify` của feature **và replay các example** trên app đang chạy, và chỉ ghi RED nếu có gì đó fail. `claim` bị từ chối cho đến khi có RED. Khi hành vi đã tồn tại sẵn, coder dùng `red <ID> --skip "<lý do>"`, và tester thấy được điều đó.
 
+### Coder tự thử trước khi claim
+
+Trước lần claim **đầu tiên** của một spec, coder thử làm hỏng feature theo bốn cách và ghi lại kết quả:
+
+| Mục | Câu hỏi |
+|---|---|
+| `bad_input` | Đầu vào, config, file dữ liệu hỏng, rỗng, quá lớn hay lồng sâu: báo lỗi đúng như hứa, không traceback? |
+| `failure_midway` | Dịch vụ phụ chết hoặc chậm, chỗ ghi không ghi được, bị ngắt giữa hai lần ghi rồi chạy lại: mất dữ liệu, treo, không hội tụ? |
+| `edge_data` | Giá trị hợp lệ nhưng khác thường (rỗng, xuống dòng, unicode, giống thứ đang bị chặn): chốt chặn có lọt hoặc chặn nhầm? |
+| `real_environment` | Đúng cửa vào người dùng dùng, `HOME` tạm, không `.env` của dev, tiến trình riêng, trạng thái cũ còn sót, thư viện thật thay vì mock: còn đúng không? |
+
+`.harness/feature-list.sh probe <ID> --file <p.json>` nhận một mảng JSON, mỗi mục đúng một lần: `{"check", "status": "ran", "did", "observed"}` hoặc `{"check", "status": "not_applicable", "why"}`. Bản ghi lưu ở `evidence/<ID>/self-probe.json` và được ghi vào lịch sử kèm hash của spec. `claim` bị từ chối nếu thiếu bản ghi cho spec hiện tại, nên lần sửa sau khi fail không phải làm lại, còn spec đổi thì phải làm lại. Cả bốn mục được phép là `not_applicable`.
+
+Script chỉ kiểm bản ghi có và đủ. Nó không biết việc thử có thật hay kỹ không. Tester không được báo về bản ghi và vẫn kiểm như trước. `"coder": {"self_probe": "off"}` trong config bỏ yêu cầu này; khóa đó thuộc phần `trust`.
+
 ### Bằng chứng của tester
 
 `.harness/replay.sh <ID>` replay các example (exit 0 pass, 1 fail, 3 blocked: app không với tới được, 4 chưa cấu hình). Kết quả nằm ở `.harness/evidence/<ID>/<EX>/result.json` cùng commit, hash của example và output thực tế. Bằng chứng bị git ignore.
@@ -324,7 +339,7 @@ Khi `max_workers > 1`, runner headless chia bước coder ra nhiều **git workt
 - **Chọn batch.** Batch là feature sẵn sàng kế tiếp cộng các feature sẵn sàng khác có `tags` không giao với batch. Feature không có tag không bao giờ chạy song song vì không biết vùng của nó, nên hãy gắn tag (`api`, `ui`, `db`, …) để cho phép.
 - **Worker.** Mỗi worker là một coder headless context mới trên nhánh `harness/wt-<session>-<id>` riêng. Nó được dặn ở yên trong feature của mình và nhận phần ngân sách còn lại chia đều.
 - **Cổng merge.** Sau khi mọi worker xong, từng nhánh được merge vào cây chính.
-  - File spec và trạng thái không bao giờ merge. Gate tự áp dụng claim, câu hỏi hoặc proposal của từng worker, nên khoá spec vẫn nguyên vẹn.
+  - File spec và trạng thái không bao giờ merge. Gate tự áp dụng claim, câu hỏi hoặc proposal của từng worker, nên khoá spec vẫn nguyên vẹn. Kèm theo claim, nó mang sang bản ghi RED và tự thử của worker.
   - `progress.md` dùng union merge của git.
   - Xung đột merge chỉ làm fail feature đó, kèm ghi chú. Nhánh được giữ để tham khảo, và lần thử sau bắt đầu từ code đã merge.
 - **Sau merge.** Verify gate và tester sau đó kiểm mọi claim như thường.
@@ -511,6 +526,7 @@ Skill `loop-design` đi kèm dạy Claude cách thiết lập và tinh chỉnh m
   ],
   "allow_dirty": false,
   "lock_timeout_minutes": 120,
+  "coder": { "self_probe": "required" },
   "tester": { "read_only": true, "allow_paths": [], "recheck": "scoped" },
   "calibration": { "enabled": true, "max_false_positive_rate": 0 },
   "replay": { "adapter": "", "base_url": "http://127.0.0.1:3000", "command": "", "timeout_seconds": 30 },
@@ -524,6 +540,7 @@ Skill `loop-design` đi kèm dạy Claude cách thiết lập và tinh chỉnh m
 - **`every`:** chạy bước khi đã qua N session kể từ lần nó thành công gần nhất (`note <step> ok`), nên lần bị lỡ được chạy bù ở session sau.
 - **`when`:** `always`, `claimed` hoặc `failing`. Verify gate chạy trước bước `claimed` đầu tiên.
 - **Không có tester:** nếu pipeline không có `tester`, các claim vượt qua verify gate được chấp nhận là pass.
+- **`coder`:** `self_probe` (`required` mặc định, hoặc `off`) bắt `claim` đòi bản ghi tự thử.
 - **`tester`:** `read_only` (mặc định true) bật bảo vệ cây sản phẩm, `allow_paths` liệt kê đường dẫn nó bỏ qua. **`calibration`:** `enabled` (mặc định true) chạy các case đáp án biết trước ở đầu một run, `max_false_positive_rate` là ngưỡng cho `calibrate.sh report --check`. `recheck` (`scoped` mặc định, hoặc `full`) quyết định lần thử lại có kiểm trong phạm vi lỗi đã báo hay không.
 - **`contract`:** sprint contract thử nghiệm; `mode` là `off`, `auto` hoặc `all`. `contract.proposer_model` và `reviewer_model` đặt model cho hai bước.
 - **`replay`:** `adapter` là `http` hoặc `cli` (mặc định theo preset: `api` và `web` dùng `http`, `cli` dùng `cli`); `base_url` (hoặc biến môi trường `BASE_URL`) là app đang chạy; `command` là file thực thi cho adapter `cli`.

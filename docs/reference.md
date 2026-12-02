@@ -222,6 +222,21 @@ The testing side of the harness is built on three rules: **no evidence, no PASS*
 
 For a feature with examples the coder works test-first. `.harness/feature-list.sh red <ID>` runs the feature's `verify` commands **and replays its examples** against the running app, and only records RED if something fails. `claim` is refused until RED is recorded. When the behaviour already exists the coder uses `red <ID> --skip "<why>"`, which the tester can see.
 
+### The coder's self-probe
+
+Before the **first** claim of a feature's spec, the coder tries to break it in four ways and records the result:
+
+| Check | Question |
+|---|---|
+| `bad_input` | Broken, empty, huge or deeply nested input, config or data files: the promised error, no traceback? |
+| `failure_midway` | A dependency down or slow, a target not writable, an interruption between two writes, then a rerun: lost data, a hang, no convergence? |
+| `edge_data` | Valid but unusual values (empty, newlines, unicode, look-alikes of what a guard blocks): does the guard miss or over-block? |
+| `real_environment` | The real entry point, a temporary `HOME`, no developer `.env`, separate processes, leftover state, real libraries instead of mocks: still true? |
+
+`.harness/feature-list.sh probe <ID> --file <p.json>` takes a JSON array with each check once: `{"check", "status": "ran", "did", "observed"}` or `{"check", "status": "not_applicable", "why"}`. It is stored in `evidence/<ID>/self-probe.json` and logged with a hash of the spec. `claim` is refused without a record for the current spec, so a retry after a fail needs none and an amended spec needs a new one. All four may be `not_applicable`.
+
+The script checks that a record exists and is complete. It cannot tell whether the checks were really run or thorough. The tester is not told about the record and checks as before. `"coder": {"self_probe": "off"}` in the config removes the requirement; the key is part of `trust`.
+
 ### The tester's evidence
 
 `.harness/replay.sh <ID>` replays examples (exit 0 pass, 1 fail, 3 blocked: the app is unreachable, 4 not configured). Results go to `.harness/evidence/<ID>/<EX>/result.json` with the commit, the example's hash and the actual output. Evidence is git-ignored.
@@ -322,7 +337,7 @@ With `max_workers > 1`, the headless runner fans the coder step out over **git w
 - **Batch selection.** The batch is the next ready feature plus further ready features whose `tags` are disjoint from the batch. Untagged features never run in parallel, because their area is unknown, so tag features (`api`, `ui`, `db`, …) to allow it.
 - **Workers.** Each worker is a fresh headless coder on its own `harness/wt-<session>-<id>` branch. It is told to stay inside its feature, and it gets an equal share of the remaining budget.
 - **Merge gate.** After all workers finish, each branch is merged into the main tree.
-  - The spec and status files never merge. The gate applies each worker's claim, question or proposals itself, so the spec lock stays intact.
+  - The spec and status files never merge. The gate applies each worker's claim, question or proposals itself, so the spec lock stays intact. With a claim it carries over the worker's RED and self-probe records.
   - `progress.md` uses git's union merge.
   - A merge conflict fails only that feature, with a note. The branch is kept for reference, and the next attempt starts from the merged code.
 - **After the merge.** The verify gate and the tester then check all the claims as usual.
@@ -509,6 +524,7 @@ The bundled `loop-design` skill teaches Claude how to set up and tune a loop: ve
   ],
   "allow_dirty": false,
   "lock_timeout_minutes": 120,
+  "coder": { "self_probe": "required" },
   "tester": { "read_only": true, "allow_paths": [], "recheck": "scoped" },
   "calibration": { "enabled": true, "max_false_positive_rate": 0 },
   "replay": { "adapter": "", "base_url": "http://127.0.0.1:3000", "command": "", "timeout_seconds": 30 },
@@ -522,6 +538,7 @@ The bundled `loop-design` skill teaches Claude how to set up and tune a loop: ve
 - **`every`:** run the step once N sessions have passed since it last succeeded (`note <step> ok`), so a missed run is caught up in the next session.
 - **`when`:** `always`, `claimed` or `failing`. The verify gate runs before the first `claimed` step.
 - **No tester:** if the pipeline has no `tester`, claims that pass the verify gate are accepted as passes.
+- **`coder`:** `self_probe` (`required` by default, or `off`) makes `claim` ask for the self-probe record.
 - **`tester`:** `read_only` (default true) turns on the product-tree guard, `allow_paths` lists paths it ignores. `recheck` (`scoped` by default, or `full`) says whether a retry is checked within the reported defects. **`calibration`:** `enabled` (default true) runs the known-answer cases at the start of a run, `max_false_positive_rate` is the limit for `calibrate.sh report --check`.
 - **`contract`:** experimental sprint contracts; `mode` is `off`, `auto` or `all`. `contract.proposer_model` and `reviewer_model` set their models.
 - **`replay`:** `adapter` is `http` or `cli` (default from the preset: `api` and `web` use `http`, `cli` uses `cli`); `base_url` (or the `BASE_URL` environment variable) is the running app; `command` is the executable for the `cli` adapter.

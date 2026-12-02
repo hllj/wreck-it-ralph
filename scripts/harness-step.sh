@@ -151,7 +151,7 @@ mcp_path() { cfg '.mcp_config // ""'; }
 trust_material() { # everything that can run commands or steer agents with elevated rights
   jq -S '{permission_mode, allowed_tools, final_verify_command, verify_static, claude_bin, model, mcp_config,
           uses: [.pipeline[]? | .use // empty], models: [.pipeline[]? | .model // empty], agents: (.agents // {}), hooks: (.hooks // {}),
-          rollout_push, rollout_pr, parallel} + (if .replay then {replay} else {} end) + (if .tester then {tester} else {} end) + (if .coverage then {coverage: {tool: .coverage.tool, cmd: .coverage.cmd}} else {} end)' "$CFG"
+          rollout_push, rollout_pr, parallel} + (if .replay then {replay} else {} end) + (if .tester then {tester} else {} end) + (if .coder then {coder} else {} end) + (if .coverage then {coverage: {tool: .coverage.tool, cmd: .coverage.cmd}} else {} end)' "$CFG"
   local m; m="$(mcp_path)"; if [[ -n "$m" && -f "$m" ]]; then echo "## mcp: $m"; cat "$m"; fi
   local f; for f in $(ls "$HARNESS_DIR"/agents/*.md 2>/dev/null | sort); do echo "## agent: $f"; cat "$f"; done
 }
@@ -185,6 +185,7 @@ cmd_trust() {
       if [[ -n "$(cfg '.coverage.cmd // ""')" ]]; then echo "coverage.cmd:         $(cfg '.coverage.cmd') (runs the test suite under coverage)"; fi
       if [[ "$(cfg '(.tester.allow_paths // []) | length')" != 0 ]]; then echo "tester.allow_paths:    $(cfg '.tester.allow_paths | join(", ")') (the read-only guard ignores these paths)"; fi
       if [[ "$(cfg '.tester.read_only | if . == null then true else . end')" != true ]]; then echo "tester.read_only:     false (the tester may edit product source)"; fi
+      if [[ "$(cfg '.coder.self_probe // "required"')" != required ]]; then echo "coder.self_probe:     $(cfg '.coder.self_probe') (\"off\": the coder may claim without recording what it tried)"; fi
       if [[ -n "$(cfg '.replay.command // ""')" ]]; then echo "replay.command:       $(cfg '.replay.command') (runs with example arguments; replay.base_url: $(cfg '.replay.base_url // ""'))"; fi
       local u; u="$(jq -r '.pipeline[]? | select(.use) | "  \(.name // "-"): \(.use)\(if .optional then " (optional)" else "" end)"' "$CFG")"
       if [[ -n "$u" ]]; then echo; echo "Pipeline extensions (other plugins' agents/skills, shell steps):"; echo "$u"; fi
@@ -797,6 +798,11 @@ feature_context() { # id -> extra task text for a retry: last failure, human ans
   fi
 }
 
+probe_task() { # id -> the self-probe reminder while the feature still needs its record
+  [[ -n "$1" && "$1" != none ]] && "$FL" probe-needed "$1" 2>/dev/null || return 0
+  echo "SELF-PROBE of $1 before claiming: try bad_input, failure_midway, edge_data and real_environment (see your self-probe rule), fix whatever contradicts the description, then record what you ran and saw with .harness/feature-list.sh probe $1 --file <p.json>; claim is refused without it."
+}
+
 cmd_task() {
   local agent="${1:?step name required}" entry n every when target extra
   entry="$(step_entry "$agent")"
@@ -835,6 +841,7 @@ cmd_task() {
   local task="Harness session $n. Progress: $("$FL" stats). Target feature: ${target:-none}. Features awaiting verification: $(claimed_ids)."
   local ctx; ctx="$(feature_context "$target")"
   [[ -n "$ctx" && "$agent" != "tester" ]] && task="$task $ctx"
+  if [[ $is_coder -eq 1 ]]; then local pt; pt="$(probe_task "$target")"; [[ -n "$pt" ]] && task="$task $pt"; fi
   if [[ "$agent" == "tester" ]]; then
     local rid rsc
     for rid in $(claimed_ids); do
@@ -1175,6 +1182,7 @@ cmd_fanout() {
       n="$(st_get session)"; total="$(fanout_workers | jq length)"
       k="$(fanout_workers | jq -r --arg id "$id" 'map(.id) | index($id) // empty')"; [[ -n "$k" ]] || die "$id is not a worker this session"
       ctx="$(feature_context "$id")"
+      local pt; pt="$(probe_task "$id")"; [[ -n "$pt" ]] && ctx="${ctx:+$ctx }$pt"
       echo "Harness session $n, parallel worker $((k + 1)) of $total. Progress: $("$FL" stats). Target feature: $id. Features awaiting verification: none.${ctx:+ $ctx}
 You are one of $total coders building different features at the same time, each in its own git worktree (this directory). Your branch is merged into the main tree after all workers finish, so: stay strictly inside what $id needs, do not refactor or reformat shared code, do not rename shared files, and keep your progress.md entry to your feature. Claim with .harness/feature-list.sh claim $id as usual; the harness applies it after the merge."
       ;;
@@ -1197,13 +1205,23 @@ You are one of $total coders building different features at the same time, each 
           done < <(jq -c --argjson k "$known" --slurpfile base <(git show "$base:.harness/proposals.json" 2>/dev/null || echo '{"proposals":[]}') \
                       '($base[0].proposals | map(.id)) as $b | .proposals[] | select(.status == "pending" and (.id as $i | $b | index($i) | not))' "$path/.harness/proposals.json")
         fi
+        # claim is checked again in the main tree, so the records it asks for must come along
+        local records; records="$(mktemp)"
+        cp "$path/.harness/feature_list.json" "$records" 2>/dev/null || true
         # spec and status files never merge: the gate applies the worker's outcome itself
         ( cd "$path" && git checkout -q "$base" -- .harness/feature_list.json .harness/.feature_list.lock.json .harness/proposals.json 2>/dev/null
           git add -A .harness && { git diff --cached --quiet || git commit -qm "harness: worker $id: status files are applied by the merge gate"; } ) >/dev/null 2>&1 || true
         if git merge -q --no-ff --no-edit -m "harness: merge parallel work on $id (session $n)" "$branch" >/dev/null 2>&1; then
           merged="$merged $id"
           case "$status" in
-            claimed) "$FL" claim "$id" >/dev/null ;;
+            claimed)
+              local why
+              "$FL" adopt "$id" "$records" >/dev/null 2>&1 || echo "harness: WARNING $id: the worker's records could not be read" >&2
+              if [[ -f "$path/.harness/evidence/$id/self-probe.json" ]]; then # evidence is git-ignored: the merge does not bring it
+                mkdir -p "$HARNESS_DIR/evidence/$id" && cp "$path/.harness/evidence/$id/self-probe.json" "$HARNESS_DIR/evidence/$id/" \
+                  || echo "harness: WARNING $id: could not copy the worker's self-probe record" >&2
+              fi
+              why="$("$FL" claim "$id" 2>&1 >/dev/null)" || echo "harness: WARNING $id: the worker's claim was refused: $why" >&2 ;;
             needs_human) "$FL" ask "$id" "${question:-the parallel worker asked for help}" >/dev/null ;;
           esac
         else
@@ -1212,6 +1230,7 @@ You are one of $total coders building different features at the same time, each 
           conflicts="$conflicts $id"
           echo "harness: $id conflicted with parallel work; its branch $branch is kept for reference" >&2
         fi
+        rm -f "$records"
         git worktree remove --force "$path" >/dev/null 2>&1 || true
         [[ " $conflicts " == *" $id "* ]] || git branch -q -D "$branch" >/dev/null 2>&1 || true
       done
